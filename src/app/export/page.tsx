@@ -4,39 +4,142 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Separator } from '@/components/ui/separator';
-import { VideoScript, Scene, ChatMessage, GeneratedVideo } from '@/types/video';
-import { Loader2, ArrowLeft, Download, Copy, FileText, MessageSquare, Send, Video, Check, FileDown } from 'lucide-react';
+import { HistoryDialog } from '@/components/HistoryDialog';
+import { SettingsDialog } from '@/components/SettingsDialog';
+import { useToast, ToastContainer } from '@/components/Toast';
+import { VideoScript, ChatMessage } from '@/types/video';
+import { HistoryRecord } from '@/types/history';
+import { Loader2, ArrowLeft, Download, Copy, FileText, MessageSquare, Send, Check, FileDown, Save, Home } from 'lucide-react';
 
 export default function ExportPage() {
   const router = useRouter();
+  
+  // Toast 提示
+  const { success: successToast, error: errorToast, toasts } = useToast();
+  
   const [script, setScript] = useState<VideoScript | null>(null);
-  const [generatedVideos, setGeneratedVideos] = useState<GeneratedVideo[]>([]);
   const [loading, setLoading] = useState(true);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [isChatting, setIsChatting] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
 
+  // 历史记录相关
+  const [currentHistoryId, setCurrentHistoryId] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
+
   useEffect(() => {
-    // 从sessionStorage加载脚本和视频
+    // 从sessionStorage加载脚本
     const savedScript = sessionStorage.getItem('videoScript');
-    const savedVideos = sessionStorage.getItem('generatedVideos');
+    const savedHistoryId = sessionStorage.getItem('currentHistoryId');
+    const savedChatMessages = sessionStorage.getItem('chatMessages');
 
     if (savedScript) {
       setScript(JSON.parse(savedScript));
-      if (savedVideos) {
-        setGeneratedVideos(JSON.parse(savedVideos));
-      }
       setLoading(false);
     } else {
       router.push('/generate-script');
     }
+    if (savedHistoryId) {
+      setCurrentHistoryId(savedHistoryId);
+    }
+    if (savedChatMessages) {
+      setChatMessages(JSON.parse(savedChatMessages));
+    }
   }, [router]);
+
+  // 保存chatMessages到sessionStorage
+  useEffect(() => {
+    sessionStorage.setItem('chatMessages', JSON.stringify(chatMessages));
+  }, [chatMessages]);
+
+  // 保存到历史记录
+  const saveToHistory = async () => {
+    if (!script) {
+      errorToast('没有可保存的脚本');
+      return;
+    }
+
+    try {
+      setSaveStatus('保存中...');
+
+      // 使用 POST 接口，传入 id（如果存在）
+      // POST 接口会自动判断是更新还是创建
+      const response = await fetch('/api/history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: currentHistoryId || undefined,
+          title: script.title,
+          theme: script.theme,
+          script,
+          chatMessages: chatMessages,
+        }),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        setCurrentHistoryId(data.record.id);
+        sessionStorage.setItem('currentHistoryId', data.record.id);
+        setSaveStatus('已保存');
+        successToast('脚本保存成功');
+        setTimeout(() => setSaveStatus(null), 2000);
+      } else {
+        throw new Error('保存失败');
+      }
+    } catch (error) {
+      console.error('保存失败:', error);
+      setSaveStatus('保存失败');
+      errorToast('保存失败，请稍后重试');
+      setTimeout(() => setSaveStatus(null), 2000);
+    }
+  };
+
+  // 选择历史记录
+  const handleSelectHistory = (record: HistoryRecord) => {
+    setScript(record.script);
+    setCurrentHistoryId(record.id);
+    sessionStorage.setItem('videoScript', JSON.stringify(record.script));
+    sessionStorage.setItem('currentHistoryId', record.id);
+    setChatMessages(record.chatMessages || []);
+    successToast(`已加载历史记录：${record.title}`);
+    // 跳转到确认提示词页面
+    router.push('/confirm-prompt');
+  };
+
+  // 处理快捷键 Ctrl+S / Command+S
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault();
+        saveToHistory();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [script, currentHistoryId]);
+
+  // 点击进度指示器时的处理
+  const handleProgressClick = async (step: number) => {
+    // 保存当前状态
+    await saveToHistory();
+
+    // 跳转到对应页面
+    switch (step) {
+      case 1:
+        router.push('/generate-script');
+        break;
+      case 2:
+        router.push('/confirm-prompt');
+        break;
+      case 3:
+        // 当前页面，不做处理
+        break;
+    }
+  };
 
   const handleChat = async () => {
     if (!chatInput.trim() || isChatting) return;
@@ -114,8 +217,8 @@ export default function ExportPage() {
     return markdown;
   };
 
-  // 生成纯台词Markdown内容
-  const generateDialogueMarkdown = () => {
+  // 生成纯台词内容
+  const generateDialogueContent = () => {
     if (!script) return '';
 
     // 只返回纯台词，每行一个
@@ -157,7 +260,7 @@ export default function ExportPage() {
     URL.revokeObjectURL(url);
   };
 
-  // 下载纯文本文件（用于纯台词）
+  // 下载纯文本文件
   const downloadText = (content: string, filename: string) => {
     const blob = new Blob([content], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
@@ -166,14 +269,6 @@ export default function ExportPage() {
     link.download = filename;
     link.click();
     URL.revokeObjectURL(url);
-  };
-
-  // 下载单个视频
-  const downloadVideo = (videoUrl: string, sceneId: number) => {
-    const link = document.createElement('a');
-    link.href = videoUrl;
-    link.download = `video_scene_${sceneId}.mp4`;
-    link.click();
   };
 
   if (loading) {
@@ -197,51 +292,79 @@ export default function ExportPage() {
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-gray-500 to-blue-500 text-white">
               <FileDown className="h-5 w-5" />
             </div>
-            <div>
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">导出与结算</h1>
-              <p className="text-sm text-gray-600 dark:text-gray-400">流程4/4：导出与结算</p>
+            <div className="flex flex-col justify-center">
+              <h1 className="text-3xl font-bold text-gray-900 dark:text-white bg-gradient-to-r from-gray-600 to-blue-600 bg-clip-text text-transparent">灵感卷轴</h1>
+              <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">Prompt Reel</p>
             </div>
           </div>
           <div className="flex gap-2">
+            <HistoryDialog
+              onSelectHistory={handleSelectHistory}
+              currentScript={script}
+              onBeforeSelectHistory={() => saveToHistory()}
+            />
+            <SettingsDialog />
             <Button
               variant="outline"
-              onClick={() => router.back()}
+              onClick={saveToHistory}
               className="rounded-full"
             >
-              <ArrowLeft className="mr-2 h-4 w-4" />
-              返回上一步
+              <Save className="mr-2 h-4 w-4" />
+              保存
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => router.push('/')}
+              className="rounded-full"
+            >
+              <Home className="mr-2 h-4 w-4" />
+              回到首页
             </Button>
           </div>
         </div>
 
+        {/* 保存状态提示 */}
+        {saveStatus && (
+          <div className="mb-6 text-sm text-gray-600 dark:text-gray-400">
+            <span className="inline-flex items-center gap-2">
+              {saveStatus === '已保存' && <Check className="h-4 w-4 text-green-500" />}
+              {saveStatus === '保存失败' && <span className="text-red-500">✗</span>}
+              {saveStatus === '保存中...' && <Loader2 className="h-4 w-4 animate-spin" />}
+              {saveStatus}
+            </span>
+          </div>
+        )}
+
         {/* 进度指示器 */}
         <div className="mb-8 flex items-center justify-center gap-4">
-          <div className="flex items-center gap-2 opacity-50">
+          <div
+            className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
+            onClick={() => handleProgressClick(1)}
+          >
             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-300 text-gray-600 font-semibold">
               1
             </div>
             <span className="text-sm font-medium text-gray-500">生成脚本</span>
           </div>
           <div className="h-0.5 w-12 bg-gray-300 dark:bg-gray-700" />
-          <div className="flex items-center gap-2 opacity-50">
+          <div
+            className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
+            onClick={() => handleProgressClick(2)}
+          >
             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-300 text-gray-600 font-semibold">
               2
             </div>
             <span className="text-sm font-medium text-gray-500">确认提示词</span>
           </div>
           <div className="h-0.5 w-12 bg-gray-300 dark:bg-gray-700" />
-          <div className="flex items-center gap-2 opacity-50">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-300 text-gray-600 font-semibold">
+          <div
+            className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
+            onClick={() => handleProgressClick(3)}
+          >
+            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-500 text-white font-semibold">
               3
             </div>
-            <span className="text-sm font-medium text-gray-500">生成视频</span>
-          </div>
-          <div className="h-0.5 w-12 bg-gray-300 dark:bg-gray-700" />
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-500 text-white font-semibold">
-              4
-            </div>
-            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">导出与结算</span>
+            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">导出脚本</span>
           </div>
         </div>
 
@@ -253,7 +376,7 @@ export default function ExportPage() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <FileText className="h-5 w-5 text-gray-500" />
-                  视频信息
+                  脚本信息
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -373,12 +496,12 @@ export default function ExportPage() {
 
           {/* 右侧：导出功能 */}
           <div className="lg:col-span-2 space-y-6">
-            {/* 导出视频脚本 */}
+            {/* 导出完整脚本 */}
             <Card className="shadow-xl">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <FileText className="h-5 w-5 text-purple-500" />
-                  导出视频脚本
+                  导出完整脚本
                 </CardTitle>
                 <CardDescription>
                   包含完整的视频信息、分镜详情和视频生成提示词
@@ -409,7 +532,7 @@ export default function ExportPage() {
                     )}
                   </Button>
                   <Button
-                    onClick={() => downloadMarkdown(generateScriptMarkdown(), `${script.title}_视频脚本.md`)}
+                    onClick={() => downloadMarkdown(generateScriptMarkdown(), `${script.title}_完整脚本.md`)}
                     className="flex-1"
                   >
                     <Download className="mr-2 h-4 w-4" />
@@ -433,12 +556,12 @@ export default function ExportPage() {
               <CardContent>
                 <ScrollArea className="h-[200px] w-full pr-4 rounded-lg border bg-gray-50 dark:bg-gray-800 p-4">
                   <pre className="text-xs text-gray-700 dark:text-gray-300 whitespace-pre-wrap">
-                    {generateDialogueMarkdown().slice(0, 500)}...
+                    {generateDialogueContent().slice(0, 500)}...
                   </pre>
                 </ScrollArea>
                 <div className="mt-4 flex gap-3">
                   <Button
-                    onClick={() => copyToClipboard(generateDialogueMarkdown(), 'dialogue')}
+                    onClick={() => copyToClipboard(generateDialogueContent(), 'dialogue')}
                     variant="outline"
                     className="flex-1"
                   >
@@ -455,74 +578,12 @@ export default function ExportPage() {
                     )}
                   </Button>
                   <Button
-                    onClick={() => downloadText(generateDialogueMarkdown(), `${script.title}_纯台词.txt`)}
+                    onClick={() => downloadText(generateDialogueContent(), `${script.title}_纯台词.txt`)}
                     className="flex-1"
                   >
                     <Download className="mr-2 h-4 w-4" />
                     下载文件
                   </Button>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* 导出单个视频 */}
-            <Card className="shadow-xl">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Video className="h-5 w-5 text-pink-500" />
-                  导出单个视频
-                </CardTitle>
-                <CardDescription>
-                  下载已生成的单个分镜视频
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  {generatedVideos.map((video) => {
-                    const scene = script.scenes.find((s) => s.id === video.sceneId);
-                    if (!scene) return null;
-
-                    return (
-                      <Card key={video.sceneId} className="border-2">
-                        <CardContent className="p-4">
-                          <div className="flex items-center justify-between mb-3">
-                            <div className="flex items-center gap-2">
-                              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-pink-500 to-blue-500 text-white font-bold text-sm">
-                                {scene.id}
-                              </div>
-                              <div>
-                                <p className="font-semibold text-sm">镜头 {scene.id}</p>
-                                <p className="text-xs text-gray-500">{scene.duration}秒</p>
-                              </div>
-                            </div>
-                            {video.status === 'completed' && (
-                              <Badge className="bg-green-500">已完成</Badge>
-                            )}
-                          </div>
-                          {video.status === 'completed' && video.videoUrl && (
-                            <Button
-                              onClick={() => downloadVideo(video.videoUrl!, scene.id)}
-                              className="w-full"
-                              size="sm"
-                            >
-                              <Download className="mr-2 h-3 w-3" />
-                              下载视频
-                            </Button>
-                          )}
-                          {video.status !== 'completed' && (
-                            <Button
-                              disabled
-                              className="w-full"
-                              size="sm"
-                              variant="outline"
-                            >
-                              {video.status === 'generating' ? '生成中...' : '未生成'}
-                            </Button>
-                          )}
-                        </CardContent>
-                      </Card>
-                    );
-                  })}
                 </div>
               </CardContent>
             </Card>
@@ -535,12 +596,11 @@ export default function ExportPage() {
                     完成了这个项目！
                   </h3>
                   <p className="text-sm text-gray-600 dark:text-gray-400">
-                    开始创作新的视频内容
+                    开始创作新的视频脚本
                   </p>
                   <Button
                     onClick={() => {
                       sessionStorage.removeItem('videoScript');
-                      sessionStorage.removeItem('generatedVideos');
                       router.push('/generate-script');
                     }}
                     className="w-full bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600"
@@ -554,6 +614,9 @@ export default function ExportPage() {
           </div>
         </div>
       </div>
+
+      {/* Toast 提示 */}
+      <ToastContainer toasts={toasts} />
     </div>
   );
 }

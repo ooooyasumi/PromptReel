@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,16 +10,36 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
+import { HistoryDialog } from '@/components/HistoryDialog';
+import { AgentSelector } from '@/components/AgentSelector';
+import { AgentDialog } from '@/components/AgentDialog';
+import { SettingsDialog } from '@/components/SettingsDialog';
+import { useToast, ToastContainer } from '@/components/Toast';
 import { VideoScript, ChatMessage } from '@/types/video';
-import { Loader2, Sparkles, FileText, MessageSquare, Send, Check } from 'lucide-react';
+import { HistoryRecord } from '@/types/history';
+import { Agent } from '@/types/agent';
+import { Loader2, Sparkles, FileText, MessageSquare, Send, Check, Save } from 'lucide-react';
 
 export default function GenerateScriptPage() {
   const router = useRouter();
+
+  // Toast 提示
+  const { success: successToast, error: errorToast, toasts } = useToast();
+
   const [theme, setTheme] = useState('');
   const [style, setStyle] = useState('');
   const [customRequirements, setCustomRequirements] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState('');
+
+  // 智能体相关
+  const [currentAgent, setCurrentAgent] = useState<Agent | null>(null);
+  const [agentDialogOpen, setAgentDialogOpen] = useState(false);
+
+  // 历史记录相关
+  const [currentScript, setCurrentScript] = useState<VideoScript | null>(null);
+  const [currentHistoryId, setCurrentHistoryId] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
 
   // AI对话相关状态
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -27,6 +47,142 @@ export default function GenerateScriptPage() {
   const [isChatting, setIsChatting] = useState(false);
   const [suggestedThemes, setSuggestedThemes] = useState<Array<{theme: string, style?: string, requirements?: string}>>([]);
   const [selectedSuggestion, setSelectedSuggestion] = useState<number | null>(null);
+
+  // 初始化：从sessionStorage加载或从历史记录加载
+  useEffect(() => {
+    const savedScript = sessionStorage.getItem('videoScript');
+    const savedHistoryId = sessionStorage.getItem('currentHistoryId');
+    const savedAgentId = sessionStorage.getItem('currentAgentId');
+    const savedChatMessages = sessionStorage.getItem('chatMessages');
+
+    if (savedScript) {
+      setCurrentScript(JSON.parse(savedScript));
+      setTheme(JSON.parse(savedScript).theme);
+    }
+    if (savedHistoryId) {
+      setCurrentHistoryId(savedHistoryId);
+    }
+    if (savedChatMessages) {
+      setChatMessages(JSON.parse(savedChatMessages));
+    }
+
+    // 加载当前智能体
+    if (savedAgentId) {
+      loadCurrentAgent(savedAgentId);
+    }
+  }, []);
+
+  // 保存chatMessages到sessionStorage
+  useEffect(() => {
+    sessionStorage.setItem('chatMessages', JSON.stringify(chatMessages));
+  }, [chatMessages]);
+
+  // 加载当前智能体
+  const loadCurrentAgent = async (agentId: string) => {
+    try {
+      const response = await fetch(`/api/agents/${agentId}`);
+      if (response.ok) {
+        const agent = await response.json();
+        setCurrentAgent(agent);
+      }
+    } catch (error) {
+      console.error('加载智能体失败:', error);
+    }
+  };
+
+  // 保存到历史记录
+  const saveToHistory = async (scriptId?: string) => {
+    if (!currentScript) {
+      errorToast('没有可保存的脚本');
+      return;
+    }
+
+    try {
+      setSaveStatus('保存中...');
+
+      // 使用 POST 接口，传入 id（如果存在）
+      // POST 接口会自动判断是更新还是创建
+      const response = await fetch('/api/history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: scriptId || currentHistoryId || undefined,
+          title: currentScript.title,
+          theme: currentScript.theme,
+          script: currentScript,
+          chatMessages: chatMessages,
+        }),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        setCurrentHistoryId(data.record.id);
+        sessionStorage.setItem('currentHistoryId', data.record.id);
+        setSaveStatus('已保存');
+        setTimeout(() => setSaveStatus(null), 2000);
+      } else {
+        throw new Error('保存失败');
+      }
+    } catch (error) {
+      console.error('保存失败:', error);
+      setSaveStatus('保存失败');
+      setTimeout(() => setSaveStatus(null), 2000);
+    }
+  };
+
+  // 选择历史记录
+  const handleSelectHistory = (record: HistoryRecord) => {
+    setCurrentScript(record.script);
+    setCurrentHistoryId(record.id);
+    sessionStorage.setItem('videoScript', JSON.stringify(record.script));
+    sessionStorage.setItem('currentHistoryId', record.id);
+    setTheme(record.script.theme);
+    setChatMessages(record.chatMessages || []);
+    successToast(`已加载历史记录：${record.title}`);
+    // 跳转到确认提示词页面
+    router.push('/confirm-prompt');
+  };
+
+  // 处理快捷键 Ctrl+S / Command+S
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault();
+        saveToHistory(currentHistoryId || undefined);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [currentScript, currentHistoryId]);
+
+  // 点击进度指示器时的处理
+  const handleProgressClick = async (step: number) => {
+    // 保存当前状态
+    if (currentScript) {
+      await saveToHistory(currentHistoryId || undefined);
+    }
+
+    // 跳转到对应页面
+    switch (step) {
+      case 1:
+        router.push('/generate-script');
+        break;
+      case 2:
+        if (currentScript) {
+          router.push('/confirm-prompt');
+        } else {
+          errorToast('请先生成脚本');
+        }
+        break;
+      case 3:
+        if (currentScript) {
+          router.push('/export');
+        } else {
+          errorToast('请先生成脚本');
+        }
+        break;
+    }
+  };
 
   const handleChat = async () => {
     if (!chatInput.trim() || isChatting) return;
@@ -128,6 +284,7 @@ export default function GenerateScriptPage() {
           theme: theme.trim(),
           style: style.trim(),
           customRequirements: customRequirements.trim(),
+          agentId: currentAgent?.id,
         }),
       });
 
@@ -137,8 +294,32 @@ export default function GenerateScriptPage() {
         throw new Error('error' in data ? data.error : '生成失败');
       }
 
-      // 保存脚本到 sessionStorage，并跳转到确认页面
+      // 检查是否是错误响应
+      if ('error' in data) {
+        throw new Error(data.error);
+      }
+
+      // 保存脚本到 sessionStorage
       sessionStorage.setItem('videoScript', JSON.stringify(data));
+
+      // 自动保存到历史记录
+      setCurrentScript(data);
+      const saveResponse = await fetch('/api/history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: data.title,
+          theme: data.theme,
+          script: data,
+          chatMessages: chatMessages,
+        }),
+      });
+      if (saveResponse.ok) {
+        const saveData = await saveResponse.json();
+        setCurrentHistoryId(saveData.record.id);
+        sessionStorage.setItem('currentHistoryId', saveData.record.id);
+      }
+
       router.push('/confirm-prompt');
     } catch (err) {
       setError(err instanceof Error ? err.message : '生成脚本失败，请稍后重试');
@@ -156,55 +337,91 @@ export default function GenerateScriptPage() {
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-purple-500 to-pink-500 text-white">
               <FileText className="h-5 w-5" />
             </div>
-            <div>
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">AI视频脚本生成</h1>
-              <p className="text-sm text-gray-600 dark:text-gray-400">流程1/4：生成脚本</p>
+            <div className="flex flex-col justify-center">
+              <h1 className="text-3xl font-bold text-gray-900 dark:text-white bg-gradient-to-r from-purple-600 to-pink-600 bg-clip-text text-transparent">灵感卷轴</h1>
+              <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">Prompt Reel</p>
             </div>
           </div>
-          <Button
-            variant="outline"
-            onClick={() => router.push('/')}
-            className="rounded-full"
-          >
-            返回首页
-          </Button>
+          <div className="flex gap-2">
+            <HistoryDialog
+              script={currentScript}
+              currentScript={currentScript}
+              onSelectHistory={handleSelectHistory}
+              onBeforeSelectHistory={() => saveToHistory(currentHistoryId || undefined)}
+              onSaveHistory={() => saveToHistory(currentHistoryId || undefined)}
+            />
+            <SettingsDialog />
+            {currentScript && (
+              <Button
+                variant="outline"
+                onClick={() => saveToHistory(currentHistoryId || undefined)}
+                disabled={saveStatus === '保存中...'}
+                className="rounded-full"
+              >
+                {saveStatus === '保存中...' ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    {saveStatus}
+                  </>
+                ) : saveStatus ? (
+                  <>
+                    <Check className="mr-2 h-4 w-4" />
+                    {saveStatus}
+                  </>
+                ) : (
+                  <>
+                    <Save className="mr-2 h-4 w-4" />
+                    保存
+                  </>
+                )}
+              </Button>
+            )}
+          </div>
         </div>
 
         {/* 进度指示器 */}
         <div className="mb-8 flex items-center justify-center gap-4">
-          <div className="flex items-center gap-2">
+          <div
+            className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
+            onClick={() => handleProgressClick(1)}
+          >
             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-purple-500 text-white font-semibold">
               1
             </div>
             <span className="text-sm font-medium text-gray-700 dark:text-gray-300">生成脚本</span>
           </div>
           <div className="h-0.5 w-12 bg-gray-300 dark:bg-gray-700" />
-          <div className="flex items-center gap-2 opacity-50">
+          <div
+            className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
+            onClick={() => handleProgressClick(2)}
+          >
             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-300 text-gray-600 font-semibold">
               2
             </div>
             <span className="text-sm font-medium text-gray-500">确认提示词</span>
           </div>
           <div className="h-0.5 w-12 bg-gray-300 dark:bg-gray-700" />
-          <div className="flex items-center gap-2 opacity-50">
+          <div
+            className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
+            onClick={() => handleProgressClick(3)}
+          >
             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-300 text-gray-600 font-semibold">
               3
             </div>
-            <span className="text-sm font-medium text-gray-500">生成视频</span>
-          </div>
-          <div className="h-0.5 w-12 bg-gray-300 dark:bg-gray-700" />
-          <div className="flex items-center gap-2 opacity-50">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-300 text-gray-600 font-semibold">
-              4
-            </div>
-            <span className="text-sm font-medium text-gray-500">导出与结算</span>
+            <span className="text-sm font-medium text-gray-500">导出脚本</span>
           </div>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-3">
           {/* 左侧：AI对话 */}
           <div className="lg:col-span-1">
-            <Card className="shadow-xl h-full">
+            {/* 智能体选择器 */}
+            <AgentSelector
+              agent={currentAgent}
+              onOpenDialog={() => setAgentDialogOpen(true)}
+            />
+
+            <Card className="shadow-xl h-full mt-4">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <MessageSquare className="h-5 w-5 text-purple-500" />
@@ -353,7 +570,7 @@ export default function GenerateScriptPage() {
                 创建视频脚本
               </CardTitle>
               <CardDescription className="text-base">
-                输入你的视频主题，AI将为你自动生成符合抖音短视频特征的分镜头脚本
+                输入你的视频主题，AI将为你自动生成符合短视频特征的分镜头脚本
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
@@ -433,7 +650,7 @@ export default function GenerateScriptPage() {
               <div className="rounded-lg bg-blue-50 p-4 text-sm text-blue-700 dark:bg-blue-900/20 dark:text-blue-300">
                 <p className="font-semibold mb-2">💡 提示：</p>
                 <ul className="list-inside list-disc space-y-1">
-                  <li>生成的视频将是9:16竖屏格式，适用于抖音等短视频平台</li>
+                  <li>生成的视频将是9:16竖屏格式，适用于短视频平台</li>
                   <li>总时长控制在20-40秒，每个镜头5或10秒</li>
                   <li>AI会根据主题创作拟人化角色，通过角色状态变化展示主题</li>
                   <li>在下一步可以修改脚本和提示词，与AI对话调整内容</li>
@@ -444,6 +661,26 @@ export default function GenerateScriptPage() {
           </div>
         </div>
       </div>
+
+      {/* Toast 提示 */}
+      <ToastContainer toasts={toasts} />
+
+      {/* 智能体对话框 */}
+      <AgentDialog
+        open={agentDialogOpen}
+        onOpenChange={setAgentDialogOpen}
+        currentAgent={currentAgent}
+        onSelectAgent={(agent) => {
+          // 保存选择的智能体
+          if (agent.id) {
+            setCurrentAgent(agent);
+            sessionStorage.setItem('currentAgentId', agent.id);
+          } else {
+            setCurrentAgent(null);
+            sessionStorage.removeItem('currentAgentId');
+          }
+        }}
+      />
     </div>
   );
 }

@@ -50,3 +50,6 @@ Thumbs.db
 
 # Build
 *.tgz
+
+# Document
+DOCUMENT/
