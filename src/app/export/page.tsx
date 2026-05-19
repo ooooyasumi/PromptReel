@@ -405,7 +405,7 @@ export default function ExportPage() {
           <div className="min-w-[100px]" />
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-3 items-start">
+        <div className="grid gap-6 lg:grid-cols-3 items-stretch">
           {/* 左侧：AI对话和基本信息 */}
           <div className="lg:col-span-1 space-y-6">
             {/* 视频基本信息 */}
@@ -535,7 +535,7 @@ export default function ExportPage() {
           </div>
 
           {/* 右侧：导出功能 */}
-          <div className="lg:col-span-2 space-y-6">
+          <div className="lg:col-span-2 h-full flex flex-col space-y-6">
             {/* 导出完整脚本 */}
             <Card className="shadow-xl">
               <CardHeader>
@@ -583,7 +583,7 @@ export default function ExportPage() {
             </Card>
 
             {/* 导出纯台词 */}
-            <Card className="shadow-xl">
+            <Card className="shadow-xl flex-1">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <FileText className="h-5 w-5 text-green-500" />

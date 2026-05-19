@@ -454,7 +454,7 @@ export default function ConfirmPromptPage() {
           <div className="min-w-[100px]" />
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-3 items-start">
+        <div className="grid gap-6 lg:grid-cols-3 items-stretch">
           {/* 左侧：视频概览和AI对话 */}
           <div className="lg:col-span-1 space-y-6">
             {/* 视频概览卡片 */}
@@ -655,8 +655,8 @@ export default function ConfirmPromptPage() {
           </div>
 
           {/* 右侧：分镜列表 */}
-          <div className="lg:col-span-2">
-            <Card className="shadow-xl">
+          <div className="lg:col-span-2 h-full">
+            <Card className="shadow-xl h-full">
               <CardHeader>
                 <CardTitle>分镜头脚本</CardTitle>
                 <CardDescription>
