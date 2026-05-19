@@ -656,15 +656,15 @@ export default function ConfirmPromptPage() {
 
           {/* 右侧：分镜列表 */}
           <div className="lg:col-span-2 h-full">
-            <Card className="shadow-xl h-full">
+            <Card className="shadow-xl h-full flex flex-col">
               <CardHeader>
                 <CardTitle>分镜头脚本</CardTitle>
                 <CardDescription>
                   每个镜头的台词和视频生成提示词
                 </CardDescription>
               </CardHeader>
-              <CardContent>
-                <ScrollArea className="h-[640px] w-full pr-4">
+              <CardContent className="flex-1 min-h-0 overflow-hidden">
+                <ScrollArea className="h-full w-full pr-4">
                   <div className="space-y-4">
                     {script.scenes.map((scene, index) => (
                       <Card 
