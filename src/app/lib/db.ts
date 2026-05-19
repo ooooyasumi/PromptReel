@@ -1,2 +1,2 @@
-// Database wrapper is no longer needed
-// Use @/storage/database/supabase-client directly
+// Database client — use @/storage/database/client for SQLite access
+export { getDb, getAgents, getAgentById, createAgent, updateAgent, deleteAgent } from '@/storage/database/client';

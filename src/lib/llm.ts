@@ -16,10 +16,6 @@ interface LLMInvokeOptions {
   max_tokens?: number;
 }
 
-interface LLMResponse {
-  content: string;
-}
-
 class LLMClient {
   private apiKey: string;
   private baseUrl: string;

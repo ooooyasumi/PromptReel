@@ -37,6 +37,11 @@ next-env.d.ts
 # reference folder (production data)
 /REFERENCE
 
+# database files
+/data/*.db
+/data/*.db-wal
+/data/*.db-shm
+
 # IDE
 .idea
 .vscode
