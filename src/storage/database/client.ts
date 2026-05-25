@@ -22,6 +22,13 @@ function getDb(): Database.Database {
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
     initSchema(db);
+    // 启动时从 DB 恢复激活的 API 配置到环境变量
+    const active = db.prepare('SELECT * FROM api_configs WHERE is_active = 1 LIMIT 1').get() as any;
+    if (active) {
+      process.env.DEEPSEEK_API_KEY = active.api_key;
+      process.env.DEEPSEEK_BASE_URL = active.base_url;
+      process.env.DEEPSEEK_MODEL = active.model;
+    }
   }
   return db;
 }
