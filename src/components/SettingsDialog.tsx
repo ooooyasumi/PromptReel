@@ -67,7 +67,7 @@ export function SettingsDialog() {
                   setVersionDialogOpen(true);
                 }}
               >
-                v0.7.0
+                v0.7.1
                 <ChevronRight className="h-4 w-4 ml-1" />
               </Button>
             </div>

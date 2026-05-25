@@ -20,6 +20,21 @@ interface VersionHistoryDialogProps {
 
 const versions = [
   {
+    version: 'v0.7.1',
+    date: '2026-05-25',
+    description: '脱 Coze 迁移 SQLite、API 管理后台、@ 分镜引用',
+    features: [
+      '脱离 Coze SDK，改为直接 HTTP fetch 调用 OpenAI 兼容 API',
+      '数据库从 Supabase 迁移到本地 SQLite（better-sqlite3）',
+      '新增 API 管理后台，支持多配置切换、测试连接',
+      'LLM 客户端实时从数据库读取激活的 API 配置',
+      '新增 @ 分镜引用功能，AI 精准定位分镜操作',
+      '后台密码支持环境变量 ADMIN_PASSWORD 配置',
+      '确认提示词页左侧面板 sticky 跟随滚动',
+      'DOCUMENT.md 全面更新，移除旧架构引用',
+    ],
+  },
+  {
     version: 'v0.7.0',
     date: '2026-04-06',
     description: '版本控制系统与对话记录完整存储',

@@ -5,6 +5,55 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-05-25
+
+### Added
+
+- **@ 分镜引用功能**
+  - 输入框输入 @ 弹出分镜列表，选中插入 @分镜N
+  - 发送时 @分镜N 自动转换为 [scene:uuid]，AI 精准定位分镜
+  - AI 提示词附带分镜 uuid 映射表，确保语义理解准确
+  - 分镜卡片复制引用按钮，一键插入对话框
+
+- **API 管理后台**
+  - 新增 /admin 管理页面，支持 API 配置增删改
+  - 每张配置卡片有测试连接按钮，验证连通性
+  - 星标一键切换激活的 API 配置，即时生效
+
+- **commit skill**
+  - 新增 .claude/skills/commit.md，规范提交、发版、Tag 流程
+
+### Changed
+
+- **架构迁移：脱离 Coze SDK**
+  - 删除 coze-coding-dev-sdk、@supabase/supabase-js 依赖
+  - LLM 调用改为直接 HTTP fetch，OpenAI 兼容协议
+  - 数据库从 Supabase (PostgreSQL) 迁移到 SQLite (better-sqlite3)
+  - 启动命令改为 pnpm next dev --port 5001
+  - API 地址直接使用完整端点 URL，兼容 DeepSeek、火山方舟、OpenAI 等
+
+- **API 配置管理**
+  - 从 .env 文件迁移到数据库 api_configs 表
+  - .env 不再需要，仅保留 ADMIN_PASSWORD 可选环境变量
+  - 启动时从数据库恢复激活的 API 配置
+
+- **后台密码安全**
+  - 默认密码 admin，支持 ADMIN_PASSWORD 环境变量覆盖
+
+- **UI 优化**
+  - 确认提示词页左侧面板 sticky top-4 跟随滚动
+  - .env.example 精简为仅保留 ADMIN_PASSWORD
+
+### Fixed
+
+- **分镜 UUID 生成缺失**
+  - parseScriptResponse 和分批生成映射中补上 uuid 生成
+  - 页面加载时 ensureSceneUuids 给老数据自动补上 UUID
+
+- **DOCUMENT.md 过时**
+  - 全文重写，移除所有 Coze、Supabase 引用
+  - 更新技术栈、项目结构、API 路由、FAQ
+
 ## [0.7.0] - 2026-04-06
 
 ### Added
