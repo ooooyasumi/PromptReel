@@ -3,6 +3,7 @@
  * 使用 OpenAI 兼容 API，支持 invoke 和 stream
  * 配置来源：DB 中激活的 api_configs 记录 → process.env 回退
  */
+import { getActiveApiConfig } from '@/storage/database/client';
 
 interface Message {
   role: 'system' | 'user' | 'assistant';
@@ -14,10 +15,30 @@ interface LLMInvokeOptions {
   max_tokens?: number;
 }
 
+function loadConfig() {
+  try {
+    const config = getActiveApiConfig();
+    if (config && config.api_key) {
+      return {
+        apiKey: config.api_key,
+        baseUrl: config.base_url,
+        model: config.model,
+      };
+    }
+  } catch {
+    // DB 不可用时回退到 process.env
+  }
+  return {
+    apiKey: process.env.DEEPSEEK_API_KEY || '',
+    baseUrl: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com',
+    model: process.env.DEEPSEEK_MODEL || 'deepseek-v4-flash',
+  };
+}
+
 class LLMClient {
-  private get apiKey() { return process.env.DEEPSEEK_API_KEY || ''; }
-  private get baseUrl() { return process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com'; }
-  private get model() { return process.env.DEEPSEEK_MODEL || 'deepseek-v4-flash'; }
+  private get apiKey() { return loadConfig().apiKey; }
+  private get baseUrl() { return loadConfig().baseUrl; }
+  private get model() { return loadConfig().model; }
 
   async invoke(messages: Message[], options: LLMInvokeOptions = {}): Promise<LLMResponse> {
     const response = await fetch(`${this.baseUrl}/v1/chat/completions`, {
