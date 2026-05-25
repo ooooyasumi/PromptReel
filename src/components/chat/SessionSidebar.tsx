@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { Plus, MessageSquare, Trash2, Edit3, Check, X } from 'lucide-react';
 
 interface SessionInfo {
@@ -87,8 +86,13 @@ export function SessionSidebar({ activeSessionId, onSelectSession, onNewSession,
   const handleDelete = async (id: string) => {
     try {
       await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
-      setSessions(prev => prev.filter(s => s.id !== id));
+      const updated = sessions.filter(s => s.id !== id);
+      setSessions(updated);
       onDeleteSession?.(id);
+      // 如果删的是当前活跃的，自动切换到列表第一个
+      if (activeSessionId === id && updated.length > 0) {
+        onSelectSession(updated[0]);
+      }
     } catch (err) {
       console.error('删除失败:', err);
     }
@@ -110,13 +114,14 @@ export function SessionSidebar({ activeSessionId, onSelectSession, onNewSession,
       </div>
 
       {/* Session list */}
-      <ScrollArea className="flex-1">
+      <div className="flex-1 overflow-y-auto">
         <div className="p-2 space-y-1">
           {loading ? (
             <div className="text-center py-8 text-sm text-gray-400">加载中...</div>
           ) : sessions.length === 0 ? (
             <div className="text-center py-8 text-sm text-gray-400">
-              暂无对话
+              暂无对话<br />
+              <span className="text-xs">点击上方按钮新建</span>
             </div>
           ) : (
             sessions.map(session => (
@@ -177,7 +182,7 @@ export function SessionSidebar({ activeSessionId, onSelectSession, onNewSession,
             ))
           )}
         </div>
-      </ScrollArea>
+      </div>
 
       {/* Footer: session count */}
       <div className="p-3 border-t text-xs text-gray-400">

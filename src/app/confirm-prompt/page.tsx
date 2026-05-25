@@ -144,18 +144,33 @@ export default function ConfirmPromptPage() {
   };
 
   const handleSelectSession = async (session: any) => {
+    // 设置新 session
     setSessionId(session.id);
     sessionStorage.setItem('currentSessionId', session.id);
+    // 解析并设置脚本（即使是空的也设置）
     try {
       const parsed = JSON.parse(session.script);
-      if (parsed.scenes?.length) {
-        setScript(ensureSceneUuids(parsed));
-        sessionStorage.setItem('videoScript', JSON.stringify(parsed));
-      }
-    } catch {}
-    // 加载这个 session 的历史消息
+      const scriptWithUuids = ensureSceneUuids(parsed);
+      setScript(scriptWithUuids);
+      sessionStorage.setItem('videoScript', JSON.stringify(scriptWithUuids));
+    } catch {
+      // 解析失败则设空脚本
+      const empty = ensureSceneUuids({ title: '', description: '', tags: [], theme: '', type: '短视频', category: '短视频', scenes: [], totalDuration: 0 });
+      setScript(empty);
+    }
+    // 清空旧消息并加载新 session 的消息
+    setMessages([]);
     loadMessagesFromDB(session.id);
     setShowSidebar(false);
+  };
+
+  // 删除当前 session 后清理
+  const handleDeleteSession = (deletedId: string) => {
+    if (deletedId === sessionId) {
+      setSessionId(null);
+      sessionStorage.removeItem('currentSessionId');
+      setMessages([]);
+    }
   };
 
   const updateSceneField = (sceneId: number, field: keyof Scene, value: any) => {
@@ -331,7 +346,8 @@ export default function ConfirmPromptPage() {
           <SessionSidebar
             activeSessionId={sessionId}
             onSelectSession={handleSelectSession}
-            onNewSession={() => setShowSidebar(false)}
+            onNewSession={() => {}}
+            onDeleteSession={handleDeleteSession}
           />
         </div>
 
@@ -341,6 +357,10 @@ export default function ConfirmPromptPage() {
             sessionId={sessionId}
             script={script}
             onScriptChange={handleScriptChange}
+            onSessionCreated={(newSid) => {
+              setSessionId(newSid);
+              sessionStorage.setItem('currentSessionId', newSid);
+            }}
             messages={messages}
             onMessagesChange={setMessages}
             isStreaming={isStreaming}

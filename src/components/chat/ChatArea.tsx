@@ -30,6 +30,7 @@ interface ChatAreaProps {
   skillId?: string;
   script: VideoScript | null;
   onScriptChange: (script: VideoScript) => void;
+  onSessionCreated?: (sessionId: string) => void;
   messages: ChatMessage[];
   onMessagesChange: (messages: ChatMessage[]) => void;
   isStreaming: boolean;
@@ -37,7 +38,7 @@ interface ChatAreaProps {
 }
 
 export function ChatArea({
-  sessionId, skillId, script, onScriptChange,
+  sessionId, skillId, script, onScriptChange, onSessionCreated,
   messages, onMessagesChange, isStreaming, onStreamingChange,
 }: ChatAreaProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -149,6 +150,9 @@ export function ChatArea({
                 if (data.script) onScriptChange(data.script);
                 break;
               case 'session_created':
+                if (data.sessionId && onSessionCreated) {
+                  onSessionCreated(data.sessionId);
+                }
                 break;
               case 'done':
                 updateAssistant({ content: data.response || currentContent, isStreaming: false });
