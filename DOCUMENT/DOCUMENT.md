@@ -36,8 +36,9 @@
 
 - 前后端一体化架构（Next.js App Router）
 - 流式 AI 输出（SSE）
-- PostgreSQL 数据持久化
+- SQLite 本地数据持久化
 - shadcn/ui 组件库
+- OpenAI 兼容协议，支持多种 LLM 提供商
 
 ---
 
@@ -124,6 +125,10 @@ const versions = [
 3. **新版本在上**：CHANGELOG 和 Web 端都是新版本显示在最上面
 4. **记录完整**：CHANGELOG 中详细记录所有变更
 
+---
+
+## 开发环境配置
+
 ### 初始化项目
 
 ```bash
@@ -131,41 +136,33 @@ const versions = [
 pnpm install
 
 # 启动开发服务器
-coze dev
+pnpm next dev --port 5001
 
-# 访问 http://localhost:5000
+# 访问 http://localhost:5001
 ```
 
 ### 环境变量
 
-在项目根目录创建 `.env` 或 `.env.local` 文件：
+项目不再依赖 `.env` 文件。API 配置完全由数据库管理，通过后台界面（`/admin`）进行配置。
+
+唯一需要的环境变量（可选）：
 
 ```env
-# 数据库配置（必需）
-COZE_SUPABASE_URL=your_supabase_url
-COZE_SUPABASE_ANON_KEY=your_supabase_anon_key
-
-# 对象存储配置（可选）
-S3_ACCESS_KEY_ID=your_s3_access_key
-S3_SECRET_ACCESS_KEY=your_s3_secret_key
-S3_REGION=your_s3_region
-S3_BUCKET=your_s3_bucket
+# 后台管理密码（默认 admin）
+ADMIN_PASSWORD=your_secure_password
 ```
 
 ### 常用命令
 
 ```bash
 # 开发
-coze dev
+pnpm next dev --port 5001
 
-# 构建检查
-npx tsc --noEmit
+# TypeScript 类型检查
+pnpm run ts-check
 
-# 构建生产版本
-coze build
-
-# 启动生产服务器
-coze start
+# 重新加载参考数据
+npx tsx scripts/seed.ts
 ```
 
 ---
@@ -189,37 +186,32 @@ coze start
 | 技术 | 版本 | 用途 |
 |------|------|------|
 | Next.js API Routes | 16.1.1 | API 框架 |
-| coze-coding-dev-sdk | 0.7.x | AI SDK |
-| Supabase | 2.x | 数据库客户端 |
-| PostgreSQL | - | 关系型数据库 |
-| Drizzle ORM | 0.45.x | ORM 框架 |
+| better-sqlite3 | 11.x | SQLite 数据库驱动 |
+| SQLite | 3.x | 关系型数据库（本地文件） |
 
 ### 关键依赖说明
 
-#### coze-coding-dev-sdk
+#### LLM 调用（`src/lib/llm.ts`）
 
-用于调用大语言模型的核心 SDK：
+直接 HTTP fetch 调用，OpenAI 兼容协议，支持 DeepSeek、火山方舟、OpenAI、Groq 等所有兼容 API：
 
 ```typescript
-import { LLMClient, Config } from 'coze-coding-dev-sdk';
+import { invoke, stream } from '@/lib/llm';
 
-const config = new Config();
-const client = new LLMClient(config);
-
-const response = await client.invoke(messages, {
-  temperature: 0.8,
-});
+const response = await invoke(messages, { temperature: 0.8 });
 ```
 
-#### @supabase/supabase-js
+每次调用实时从数据库读取激活的 API 配置，无需重启。
 
-数据库客户端：
+#### SQLite 数据库（`src/storage/database/client.ts`）
+
+本地 SQLite 数据库，文件存储在 `data/promptreel.db`：
 
 ```typescript
-import { getSupabaseClient } from '@/storage/database/supabase-client';
+import { getDatabase } from '@/storage/database/client';
 
-const client = getSupabaseClient();
-const { data, error } = await client.from('table').select('*');
+const db = getDatabase();
+const agents = db.prepare('SELECT * FROM agents').all();
 ```
 
 ---
@@ -229,11 +221,19 @@ const { data, error } = await client.from('table').select('*');
 ```
 src/
 ├── app/                          # Next.js App Router
+│   ├── admin/                    # API 管理后台页面
+│   │   └── page.tsx
 │   ├── api/                      # API 路由
+│   │   ├── admin/               # 管理后台 API
+│   │   │   ├── auth/            # 登录认证
+│   │   │   └── configs/         # API 配置 CRUD + 测试/激活
 │   │   ├── agents/              # 智能体管理 API
-│   │   ├── chat/                # AI 对话 API
+│   │   ├── chat/                # AI 对话 API（流式）
 │   │   ├── generate-script/     # 脚本生成 API
-│   │   └── history/             # 历史记录 API
+│   │   ├── history/             # 历史记录 API
+│   │   ├── script/chat/         # 脚本对话 API（Agent/QA 模式）
+│   │   ├── snapshots/           # 快照 API
+│   │   └── versions/            # 版本管理 API
 │   ├── confirm-prompt/          # 确认提示词页面
 │   ├── export/                  # 导出脚本页面
 │   ├── generate-script/         # 生成脚本页面
@@ -248,27 +248,38 @@ src/
 │   ├── CreateAgentDialog.tsx    # 创建智能体对话框
 │   ├── EditAgentDialog.tsx      # 编辑智能体对话框
 │   ├── HistoryDialog.tsx        # 历史记录对话框
+│   ├── MarkdownRenderer.tsx     # Markdown 渲染组件
 │   ├── SettingsDialog.tsx       # 设置对话框
 │   ├── Toast.tsx                # 自定义 Toast 组件
-│   └── VersionHistoryDialog.tsx # 版本历史对话框
+│   ├── VersionControlDialog.tsx # 版本控制对话框
+│   ├── VersionHistoryDialog.tsx # 版本历史对话框
+│   └── scene-tag.tsx            # 分镜标签组件
 │
 ├── config/                       # 配置文件
 │   ├── prompt_config.ts         # AI 提示词配置
 │   └── README.md                # 提示词配置说明
 │
+├── hooks/                        # React Hooks
+│   ├── use-auto-save.ts         # 自动保存 Hook
+│   └── use-mobile.ts            # 移动端检测 Hook
+│
+├── lib/                          # 工具函数
+│   ├── auto-save.ts             # 自动保存逻辑
+│   ├── format.ts                # 格式化工具
+│   ├── llm.ts                   # LLM 客户端（直接 HTTP fetch）
+│   ├── script-harness.ts        # 脚本处理工具
+│   └── utils.ts                 # 通用工具函数
+│
 ├── storage/                      # 存储层
-│   ├── database/                # 数据库
-│   │   └── supabase-client.ts   # Supabase 客户端
-│   └── s3/                      # 对象存储
-│       └── s3-client.ts         # S3 客户端
+│   └── database/
+│       └── client.ts            # SQLite 数据库客户端
 │
-├── types/                        # TypeScript 类型定义
-│   ├── agent.ts                 # 智能体类型
-│   ├── history.ts               # 历史记录类型
-│   └── video.ts                 # 视频脚本类型
-│
-└── lib/                          # 工具函数
-    └── utils.ts                 # 通用工具函数
+└── types/                        # TypeScript 类型定义
+    ├── agent.ts                 # 智能体类型
+    ├── history.ts               # 历史记录类型
+    ├── snapshot.ts              # 快照类型
+    ├── version.ts               # 版本类型
+    └── video.ts                 # 视频脚本类型
 ```
 
 ### 目录职责
@@ -278,9 +289,10 @@ src/
 | `app/` | 路由和页面 | 使用 App Router，每个路由一个文件夹 |
 | `components/` | 可复用组件 | 优先使用 `ui/` 中的基础组件 |
 | `config/` | 配置文件 | 提示词等配置集中管理 |
-| `storage/` | 数据层封装 | 封装数据库和存储操作 |
-| `types/` | 类型定义 | 保持类型定义集中和同步 |
+| `hooks/` | React Hooks | 封装可复用的状态逻辑 |
 | `lib/` | 工具函数 | 纯函数，无副作用 |
+| `storage/` | 数据层封装 | 封装数据库操作 |
+| `types/` | 类型定义 | 保持类型定义集中和同步 |
 
 ---
 
@@ -302,17 +314,14 @@ if (agentStylePrompt) {
   systemPrompt += `\n\n${PROMPT_CONFIG.generateScript.defaultStyle}`;
 }
 
-// 2. 调用 AI
-const response = await client.invoke(messages, { temperature: 0.8 });
+// 2. 调用 AI（直接 HTTP fetch，OpenAI 兼容协议）
+const response = await invoke(messages, { temperature: 0.8 });
 
 // 3. 解析 JSON
 const jsonMatch = response.content.match(/\{[\s\S]*\}/);
 const scriptData = JSON.parse(jsonMatch[0]);
 
-// 4. 自动优化提示词
-// ... 优化逻辑
-
-// 5. 返回结果
+// 4. 返回结果
 return NextResponse.json(scriptData);
 ```
 
@@ -320,11 +329,11 @@ return NextResponse.json(scriptData);
 
 - 提示词组合：`BASE_PROMPT` + `风格提示词`
 - JSON 解析需要容错处理
-- 优化失败不影响主流程
+- LLM 调用每次实时从数据库读取 API 配置
 
 ### 2. AI 对话助手
 
-**文件位置**：`src/app/api/chat/route.ts`
+**文件位置**：`src/app/api/chat/route.ts`、`src/app/api/script/chat/route.ts`
 
 **流式输出实现**：
 
@@ -427,6 +436,17 @@ interface Agent {
 - `BASE_PROMPT` 包含格式要求，始终生效
 - 组合顺序：`BASE_PROMPT` + `智能体 prompt`
 
+### 5. API 配置管理
+
+**文件位置**：`src/app/admin/page.tsx`、`src/app/api/admin/configs/`
+
+**功能**：
+- 管理多个 LLM API 配置（名称、Key、完整 API 地址、Model）
+- 星标切换激活的 API 配置
+- 测试连接按钮，实际调用 API 验证连通性
+- 配置持久化在 SQLite，重启不丢失
+- 所有 LLM 请求实时从数据库读取激活配置
+
 ---
 
 ## 数据流与状态管理
@@ -436,7 +456,7 @@ interface Agent {
 ```
 用户操作 → React State → sessionStorage (页面间共享)
                         ↓
-                    API 调用 → Supabase → PostgreSQL (持久化)
+                    API 调用 → SQLite (持久化)
 ```
 
 ### sessionStorage 使用
@@ -472,7 +492,7 @@ useEffect(() => {
 
 1. **页面内**：React State
 2. **页面间**：sessionStorage
-3. **持久化**：手动触发 API 保存
+3. **持久化**：自动保存到 SQLite（debounce 1.5s）
 
 **自动保存时机**：
 
@@ -488,16 +508,32 @@ useEffect(() => {
 
 ```
 src/app/api/
+├── admin/
+│   ├── auth/route.ts              # POST 管理后台登录
+│   └── configs/
+│       ├── route.ts               # GET 列表, POST 创建
+│       ├── [id]/route.ts          # PUT 更新, DELETE 删除
+│       ├── [id]/activate/route.ts # PUT 激活配置
+│       └── [id]/test/route.ts     # POST 测试连接
 ├── agents/
-│   ├── route.ts          # GET 列表, POST 创建
-│   └── [id]/route.ts     # GET 详情, PUT 更新, DELETE 删除
+│   ├── route.ts                   # GET 列表, POST 创建
+│   └── [id]/route.ts              # GET 详情, PUT 更新, DELETE 删除
 ├── chat/
-│   └── route.ts          # POST 对话（流式）
+│   └── route.ts                   # POST 对话（流式）
 ├── generate-script/
-│   └── route.ts          # POST 生成脚本
-└── history/
-    ├── route.ts          # GET 列表, POST 保存/更新
-    └── [id]/route.ts     # DELETE 删除
+│   └── route.ts                   # POST 生成脚本
+├── history/
+│   ├── route.ts                   # GET 列表, POST 保存/更新
+│   └── [id]/route.ts              # DELETE 删除
+├── script/chat/
+│   ├── route.ts                   # POST 脚本对话（Agent/QA 模式）
+│   └── stream/route.ts            # POST 流式脚本对话
+├── snapshots/
+│   ├── route.ts                   # GET 列表
+│   └── [id]/route.ts              # GET 详情
+└── versions/
+    ├── route.ts                   # GET 列表, POST 创建
+    └── [id]/revert/route.ts       # POST 回退版本
 ```
 
 ### 返回格式
@@ -522,16 +558,6 @@ return NextResponse.json(
   { error: '错误信息' },
   { status: 400 } // 或其他 HTTP 状态码
 );
-```
-
-### 环境变量读取
-
-```typescript
-// 数据库连接
-const client = getSupabaseClient();
-
-// 自定义环境变量
-const apiKey = process.env.MY_API_KEY;
 ```
 
 ---
@@ -663,6 +689,21 @@ import { cn } from '@/lib/utils';
 )}>
 ```
 
+### ScrollArea 自适应高度
+
+使用 absolute 定位让 ScrollArea 自适应父容器高度：
+
+```typescript
+<Card className="flex flex-col h-full">
+  <CardHeader>...</CardHeader>
+  <CardContent className="flex-1 min-h-0 relative">
+    <ScrollArea className="absolute inset-0 w-full pr-4">
+      {/* 可滚动内容 */}
+    </ScrollArea>
+  </CardContent>
+</Card>
+```
+
 ### 渐变效果
 
 ```typescript
@@ -779,36 +820,16 @@ export const DEFAULT_STYLE_PROMPT = `...`;
 const systemPrompt = BASE_PROMPT + '\n' + stylePrompt;
 ```
 
-### 6. 数据持久化策略
+### 6. LLM API 配置
 
-**当前策略**：sessionStorage + Supabase
+**原则**：API 配置由数据库统一管理，不写在环境变量或代码中。
 
-**最佳实践**：
+**要点**：
 
-- 临时数据 → sessionStorage
-- 持久化数据 → Supabase
-- 大文件 → S3
-
-### 7. 开发调试
-
-**日志输出**：
-
-```typescript
-console.log('调试信息:', data);
-console.error('错误:', error);
-```
-
-**React DevTools**：
-
-- 查看组件树
-- 检查 Props 和 State
-- 性能分析
-
-**网络请求**：
-
-- 浏览器开发者工具 → Network
-- 查看请求/响应
-- 检查 SSE 流
+- 所有配置存储在 `api_configs` 表
+- 使用 `/admin` 后台界面管理
+- `src/lib/llm.ts` 每次调用实时从 DB 读取激活配置
+- 支持多个 API 提供商，一键切换
 
 ---
 
@@ -818,7 +839,7 @@ console.error('错误:', error);
 
 **原因**：sessionStorage 是会话级存储，刷新不会丢失，但关闭浏览器会。
 
-**解决**：确保数据已持久化到 Supabase。
+**解决**：确保数据已自动保存到 SQLite（页面底部显示保存状态）。
 
 ### Q2: AI 返回的 JSON 解析失败
 
@@ -844,18 +865,18 @@ if (jsonMatch) {
 - 后端设置合理的超时时间
 - 使用心跳保活
 
-### Q4: 数据库连接失败
+### Q4: 数据库操作失败
 
-**原因**：环境变量未配置或 Supabase 服务不可用。
+**原因**：SQLite 文件权限问题或数据库文件损坏。
 
 **解决**：
 
 ```bash
-# 检查环境变量
-echo $COZE_SUPABASE_URL
+# 检查数据库文件
+ls -la data/promptreel.db
 
-# 测试连接
-curl https://your-project.supabase.co/rest/v1/
+# 重新初始化数据库
+npx tsx scripts/seed.ts
 ```
 
 ### Q5: 组件样式不生效
@@ -866,7 +887,6 @@ curl https://your-project.supabase.co/rest/v1/
 
 - 检查类名拼写
 - 确保使用的是 Tailwind 支持的类名
-- 查看 `tailwind.config.js` 配置
 
 ### Q6: TypeScript 类型错误
 
@@ -876,10 +896,18 @@ curl https://your-project.supabase.co/rest/v1/
 
 ```bash
 # 运行类型检查
-npx tsc --noEmit
-
-# 查看具体错误
+pnpm run ts-check
 ```
+
+### Q7: LLM API 连接失败
+
+**原因**：API 配置错误或 Key 无效。
+
+**解决**：
+
+- 访问 `/admin` 后台，使用「测试连接」按钮验证连通性
+- 检查 API 地址是否为完整的端点 URL（如 `https://api.deepseek.com/v1/chat/completions`）
+- 确认 API Key 有效
 
 ---
 
@@ -889,31 +917,28 @@ npx tsc --noEmit
 
 ```bash
 # 1. 类型检查
-npx tsc --noEmit
+pnpm run ts-check
 
-# 2. 本地构建测试
-coze build
+# 2. 构建生产版本
+pnpm next build
 
 # 3. 本地运行测试
-coze start
+pnpm next start --port 5001
 ```
 
 ### 环境变量
 
-确保生产环境配置了所有必需的环境变量：
+生产环境建议设置管理后台密码：
 
-- `COZE_SUPABASE_URL`
-- `COZE_SUPABASE_ANON_KEY`
-- 其他自定义变量
-
-### 数据库迁移
-
-部署前确保数据库表结构是最新的：
-
-```sql
--- 执行最新的 schema.sql
--- 或使用 Drizzle 迁移工具
+```env
+ADMIN_PASSWORD=your_secure_password
 ```
+
+### 数据库
+
+SQLite 数据库文件位于 `data/promptreel.db`，确保该目录有写入权限。
+
+API 配置通过后台管理，不需环境变量。
 
 ### 性能优化
 
@@ -942,9 +967,9 @@ coze start
 - [Next.js 文档](https://nextjs.org/docs)
 - [shadcn/ui 文档](https://ui.shadcn.com/)
 - [Tailwind CSS 文档](https://tailwindcss.com/docs)
-- [Supabase 文档](https://supabase.com/docs)
+- [better-sqlite3 文档](https://github.com/WiseLibs/better-sqlite3)
 
 ---
 
-**最后更新**：2026-03-09  
+**最后更新**：2026-05-25  
 **维护者**：灵感卷轴开发团队

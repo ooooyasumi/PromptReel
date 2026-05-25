@@ -1,66 +1,69 @@
-# Handoff: 灵感卷轴 (Prompt Reel) 项目迁移与会话摘要
+# Handoff: 灵感卷轴 (Prompt Reel) 项目会话摘要
 
-## 会话完成的主要工作
+## 当前架构
 
-### 1. 环境迁移：Coze → DeepSeek + SQLite
+| 组件 | 之前 | 现在 |
+|------|------|------|
+| LLM 调用 | Coze SDK | 直接 HTTP fetch，OpenAI 兼容协议 |
+| 数据库 | Supabase (PostgreSQL 云服务) | SQLite (`better-sqlite3`)，本地文件 `data/promptreel.db` |
+| API 配置 | `.env` 文件 | 数据库 `api_configs` 表 + 后台管理界面 |
+| 启动命令 | `coze dev` | `pnpm next dev --port 5001` |
 
-**已删除所有 Coze 依赖：**
-- `coze-coding-dev-sdk` 从 package.json 移除
-- `@supabase/supabase-js` 移除，替换为 `better-sqlite3`
-- 所有 Coze 工作负载身份加载代码（Python 脚本）已删除
-- `coze dev` / `coze build` / `coze start` 不再可用，改用标准 `pnpm next dev`
+## 已完成的变更
 
-**新的技术栈：**
-- LLM API：DeepSeek API（OpenAI 兼容协议），通过 `src/lib/llm.ts` 封装
-- 数据库：SQLite（`better-sqlite3`），数据库客户端在 `src/storage/database/client.ts`
-- 数据库文件：`data/promptreel.db`（自动创建，已加入 .gitignore）
+### 1. 脱离 Coze
+- 删除 `coze-coding-dev-sdk`、`@supabase/supabase-js`
+- 新增 `better-sqlite3`
+- `src/lib/llm.ts`：纯 fetch 调用，支持 `invoke()` 和 `stream()`，每次调用实时从 DB 读配置
+- 所有 API 路由不再依赖 Coze / Supabase
 
-**环境变量 (`.env`)：**
-```
-DEEPSEEK_API_KEY=<your_deepseek_api_key>
-DEEPSEEK_BASE_URL=https://api.deepseek.com
-DEEPSEEK_MODEL=deepseek-v4-flash
-SUPABASE_URL= (空，已不再需要)
-SUPABASE_ANON_KEY= (空，已不再需要)
-```
+### 2. SQLite 数据库
+- `src/storage/database/client.ts` — 数据库客户端，含 5 个表：
+  - `agents`（智能体）
+  - `script_history`（历史记录）
+  - `script_snapshots`（快照）
+  - `version_snapshots`（版本）
+  - `api_configs`（API 配置）
+- 参考数据已加载：3 个 Agent + 60 条历史记录
+- 重新加载：`npx tsx scripts/seed.ts`
+- 种子脚本会读取 `.env`（如有），并自动创建默认 API 配置
 
-### 2. 参考数据加载
+### 3. API 管理后台
+- 入口：任意页面 ⚙️ 设置 → API 管理 → 进入后台
+- 地址：`/admin`，默认密码 `admin`（可通过 `ADMIN_PASSWORD` 环境变量覆盖）
+- 功能：增删改 API 配置（名称、Key、完整 API 地址、Model），点击星标切换
+- 每张配置卡片有「测试」按钮，点击后实际调用 API 验证连通性，显示延迟和回复
+- 切换后所有新 LLM 请求即时生效
+- 配置持久化在 SQLite，重启不丢失
 
-- 从 `REFERENCE/生产环境sql/` 复制 SQL 文件到 `src/data/`（原始文件未修改）
-- `scripts/seed.ts` — 种子脚本，解析 PostgreSQL INSERT 语句并加载到 SQLite
-- 已加载：3 个 Agent（默认agent、健康日记本美食专题、果叽叽）+ 60 条历史记录
-- 重新加载命令：`npx tsx scripts/seed.ts`
+### 4. LLM API 地址
+- **直接使用完整端点 URL**，不拼接任何路径
+- 兼容所有 OpenAI 格式 API：DeepSeek、火山方舟、OpenAI、Groq 等
+- DeepSeek：`https://api.deepseek.com/v1/chat/completions`
+- 火山方舟：`https://ark.cn-beijing.volces.com/api/v3/chat/completions`
 
-### 3. 重写的核心文件
+### 5. `.env` 已删除
+- `.env` 不再需要，API 配置完全由数据库管理
+- `.env.example` 仅保留 `ADMIN_PASSWORD` 参考
 
-| 文件 | 变更 |
-|------|------|
-| `src/lib/llm.ts` | 完全重写，OpenAI 兼容协议调用 DeepSeek，支持 `invoke()` 和 `stream()` |
-| `src/storage/database/client.ts` | 新建，SQLite 数据库客户端，含完整 schema 和 CRUD |
-| `src/storage/database/supabase-client.ts` | 已删除 |
-| `src/storage/database/shared/schema.ts` | 已删除（旧 Drizzle schema） |
-| `src/storage/database/shared/relations.ts` | 已删除 |
-| `src/app/api/chat/route.ts` | 改用 `createLLMClient()` |
-| `src/app/api/agents/route.ts` | 改用 SQLite |
-| `src/app/api/agents/[id]/route.ts` | 改用 SQLite |
-| `src/app/api/history/route.ts` | 改用 SQLite |
-| `src/app/api/history/[id]/route.ts` | 改用 SQLite |
-| `src/app/api/snapshots/route.ts` | 改用 SQLite |
-| `src/app/api/snapshots/[id]/route.ts` | 改用 SQLite |
-| `src/app/api/versions/route.ts` | 改用 SQLite |
-| `src/app/api/versions/[id]/revert/route.ts` | 改用 SQLite |
-| `src/app/lib/db.ts` | 重导出 SQLite 客户端 |
+### 6. UI 修复（confirm-prompt）
+- Grid `items-stretch` 左右面板底部齐平
+- ScrollArea `absolute inset-0` 自适应高度，内容滚动不撑开外框
 
-### 4. UI 修复（confirm-prompt 和 export 页面）
+### 7. DOCUMENT/DOCUMENT.md 已更新
+- 移除所有 Coze、Supabase、Drizzle 引用
+- 更新为 SQLite + 直接 HTTP fetch 架构
+- 补充 API 管理后台和 LLM 配置相关章节
+- 更新项目结构、技术栈、FAQ
 
-- Grid 容器 `items-start` → `items-stretch`，左右面板底部齐平
-- 右侧 Card 使用 `h-full flex flex-col` 填满面板
-- CardContent 使用 `flex-1 min-h-0 relative`，ScrollArea 使用 `absolute inset-0` 填满
-- 分镜列表在 ScrollArea 内滚动，内容不会撑开外框
-
-### 5. Git 状态
+## Git 提交记录
 
 ```
+ee19eca LLM 客户端不再拼接 /v1/chat/completions，直接使用完整 API 地址
+90066a3 后台 API 配置卡片新增测试连接按钮
+2b168fd LLM 客户端直接从数据库读取激活的 API 配置
+b37fd00 启动时从数据库恢复激活的 API 配置到环境变量
+6d40c39 新增 API 管理后台
 df89d88 修复分镜列表 ScrollArea 高度不自适应的问题
 e4e9d82 修复确认提示词页面分镜列表滚动区域未填满可用空间的问题
 ae865a8 修复确认提示词和导出页面左右面板底部不对齐的问题
@@ -69,29 +72,14 @@ ae865a8 修复确认提示词和导出页面左右面板底部不对齐的问题
 b29c442 初始化：移除 Coze 依赖，迁移至 DeepSeek API
 ```
 
-- `REFERENCE/` 和 `.env` 已加入 `.gitignore`
-- 所有提交消息均为中文
+## 运行
 
-### 6. 运行状态
+```bash
+pnpm next dev --port 5001    # http://localhost:5001
+pnpm run ts-check             # TypeScript 检查
+npx tsx scripts/seed.ts      # 重新加载参考数据
+```
 
-- Dev server：`http://localhost:5001`（`pnpm next dev --port 5001`）
-- TypeScript 检查通过
-- DeepSeek API 实际调用测试通过
+## 遗留事项
 
----
-
-## 遗留问题 / 待办
-
-1. **DOCUMENT.md 严重过时** — 仍引用 Coze SDK、`coze dev`、Supabase、`COZE_SUPABASE_URL` 等，需全面更新以反映新的 DeepSeek + SQLite 架构
-2. **Supabase 凭据为空** — `.env` 中 `SUPABASE_URL` 和 `SUPABASE_ANON_KEY` 为空，但项目已改用 SQLite，这两个变量可考虑从 `.env.example` 中移除
-3. **export 页面右侧面板** — 已应用 `items-stretch` + flex 布局，但 ScrollArea 仍使用固定 `h-[270px]`，可能需要做类似的 absolute 定位适配（用户未明确要求）
-4. **项目目前是空状态** — 虽然历史记录 API 返回 60 条数据，但前端需要先选择一个历史记录才能看到内容。新用户首次访问时没有当前脚本，页面可能为空
-
----
-
-## 建议技能
-
-建议下一会话使用以下技能：
-
-- **simplify** — 审查本次迁移中重写的代码是否有冗余或可优化的地方
-- **review** — 对当前分支的所有变更做一次代码审查，确保无遗漏的 Coze 引用
+（暂无）

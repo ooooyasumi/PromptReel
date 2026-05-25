@@ -456,7 +456,7 @@ export default function ConfirmPromptPage() {
 
         <div className="grid gap-6 lg:grid-cols-3 items-stretch">
           {/* 左侧：视频概览和AI对话 */}
-          <div className="lg:col-span-1 space-y-6">
+          <div className="lg:col-span-1 space-y-6 sticky top-4 self-start">
             {/* 视频概览卡片 */}
             <Card className="shadow-xl">
               <CardHeader>
