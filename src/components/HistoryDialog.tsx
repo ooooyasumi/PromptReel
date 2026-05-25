@@ -12,7 +12,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Card, CardContent } from '@/components/ui/card';
-import { History, Clock, Trash2, Loader2, Play } from 'lucide-react';
+import { History, Clock, Trash2, Loader2, Play, MessageSquare } from 'lucide-react';
 import { HistoryRecord } from '@/types/history';
 import { formatDistanceToNow } from 'date-fns';
 import { zhCN } from 'date-fns/locale';
@@ -38,23 +38,30 @@ export function HistoryDialog({
   const { error: errorToast } = useToast();
   
   const [histories, setHistories] = useState<HistoryRecord[]>([]);
+  const [sessions, setSessions] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
   const [selecting, setSelecting] = useState(false);
 
-  // 加载历史记录
+  // 加载历史记录 + sessions
   const loadHistories = async () => {
     setLoading(true);
     try {
-      const response = await fetch('/api/history');
-      const data = await response.json();
-      if ('records' in data && data.records) {
-        setHistories(data.records);
-      } else if ('error' in data) {
-        console.error('加载历史记录失败:', data.error);
+      const [histRes, sessRes] = await Promise.all([
+        fetch('/api/history'),
+        fetch('/api/sessions'),
+      ]);
+      const histData = await histRes.json();
+      const sessData = await sessRes.json();
+
+      if ('records' in histData && histData.records) {
+        setHistories(histData.records);
+      }
+      if (sessData.success && sessData.sessions) {
+        setSessions(sessData.sessions);
       }
     } catch (error) {
-      console.error('加载历史记录失败:', error);
+      console.error('加载失败:', error);
     } finally {
       setLoading(false);
     }
@@ -135,27 +142,93 @@ export function HistoryDialog({
         </DialogHeader>
 
         <div className="flex flex-col gap-4">
-          {/* 历史记录列表 */}
+          {/* Sessions（新项目） */}
+          {sessions.length > 0 && (
+            <>
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-semibold flex items-center gap-2">
+                  <MessageSquare className="h-4 w-4 text-purple-500" />
+                  项目 (Sessions)
+                </h3>
+                <span className="text-sm text-gray-500">{sessions.length} 个</span>
+              </div>
+              <div className="space-y-1.5">
+                {sessions.map((session) => (
+                  <Card
+                    key={session.id}
+                    className="cursor-pointer transition-all hover:shadow-md hover:border-purple-300"
+                    onClick={() => {
+                      // Load session script
+                      try {
+                        const script = JSON.parse(session.script);
+                        if (script?.scenes?.length > 0) {
+                          if (onBeforeSelectHistory && currentScript) {
+                            onBeforeSelectHistory().then(() => {
+                              onSelectHistory?.({
+                                id: session.id,
+                                title: session.title,
+                                theme: script.theme || '',
+                                script: script,
+                                chatMessages: [],
+                                createdAt: session.created_at,
+                                updatedAt: session.updated_at,
+                              });
+                              setOpen(false);
+                            });
+                            return;
+                          }
+                          onSelectHistory?.({
+                            id: session.id,
+                            title: session.title,
+                            theme: script.theme || '',
+                            script: script,
+                            chatMessages: [],
+                            createdAt: session.created_at,
+                            updatedAt: session.updated_at,
+                          });
+                          setOpen(false);
+                        }
+                      } catch {}
+                    }}
+                  >
+                    <CardContent className="p-2.5">
+                      <div className="flex items-center gap-2">
+                        <MessageSquare className="h-3.5 w-3.5 text-purple-500 shrink-0" />
+                        <span className="font-medium text-sm truncate">{session.title}</span>
+                        <span className="text-[10px] text-gray-400 ml-auto shrink-0">
+                          {formatDistanceToNow(new Date(session.updated_at), { addSuffix: true, locale: zhCN })}
+                        </span>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            </>
+          )}
+
+          {/* 历史记录列表（旧项目） */}
           <div className="flex items-center justify-between">
-            <h3 className="text-lg font-semibold">历史记录列表</h3>
+            <h3 className="text-lg font-semibold flex items-center gap-2">
+              <History className="h-4 w-4 text-gray-500" />
+              历史记录
+            </h3>
             {histories.length > 0 && (
-              <span className="text-sm text-gray-500">{histories.length} 条记录</span>
+              <span className="text-sm text-gray-500">{histories.length} 条</span>
             )}
           </div>
 
-          <ScrollArea className="h-[400px] pr-4">
+          <ScrollArea className="h-[300px] pr-4">
             {loading ? (
               <div className="flex items-center justify-center py-12">
                 <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
               </div>
             ) : histories.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 text-center">
-                <History className="h-12 w-12 text-gray-300 mb-4" />
-                <p className="text-gray-500">暂无历史记录</p>
-                <p className="text-sm text-gray-400 mt-1">保存的脚本会显示在这里</p>
+              <div className="flex flex-col items-center justify-center py-8 text-center">
+                <History className="h-8 w-8 text-gray-300 mb-2" />
+                <p className="text-sm text-gray-500">暂无历史记录</p>
               </div>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 {histories.map((record) => (
                   <Card
                     key={record.id}
@@ -168,19 +241,15 @@ export function HistoryDialog({
                     <CardContent className="p-2.5">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5 mb-1">
-                            <Play className="h-3.5 w-3.5 text-purple-500 flex-shrink-0" />
-                            <h4 className="font-semibold text-sm truncate">{record.title}</h4>
+                          <div className="flex items-center gap-1.5 mb-0.5">
+                            <Play className="h-3 w-3 text-gray-500 flex-shrink-0" />
+                            <h4 className="font-medium text-sm truncate">{record.title}</h4>
                           </div>
-                          <div className="flex items-center gap-3 text-[11px] text-gray-500">
+                          <div className="flex items-center gap-2 text-[10px] text-gray-400">
                             <span>时长: {formatDuration(record.script.totalDuration)}</span>
                             <div className="flex items-center gap-0.5">
                               <Clock className="h-2.5 w-2.5" />
-                              <span>创建: {formatDistanceToNow(new Date(record.createdAt), { addSuffix: true, locale: zhCN })}</span>
-                            </div>
-                            <div className="flex items-center gap-0.5">
-                              <Clock className="h-2.5 w-2.5" />
-                              <span>更新: {formatDistanceToNow(new Date(record.updatedAt), { addSuffix: true, locale: zhCN })}</span>
+                              <span>{formatDistanceToNow(new Date(record.updatedAt), { addSuffix: true, locale: zhCN })}</span>
                             </div>
                           </div>
                         </div>
@@ -188,10 +257,10 @@ export function HistoryDialog({
                           variant="ghost"
                           size="sm"
                           onClick={(e) => deleteHistory(record.id, e)}
-                          className="text-red-500 hover:text-red-600 flex-shrink-0 h-7 w-7 p-0"
+                          className="text-red-500 hover:text-red-600 flex-shrink-0 h-6 w-6 p-0"
                           disabled={selecting}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3 w-3" />
                         </Button>
                       </div>
                     </CardContent>

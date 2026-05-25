@@ -125,6 +125,14 @@ const AGENT_SYSTEM_PROMPT = `你是 ScriptCraft 的 AI 助手，专注于视频�
 - 合并分镜时长会累加
 - 删除分镜后编号自动重排
 
+## 场景引用
+
+用户消息中可能包含 [scene:uuid] 格式的场景引用，例如 [scene:s_abc123]。
+每个分镜的 prompt 中会附带 uuid:xxx 信息，你需要通过 uuid 来确定用户引用的是哪个分镜，然后使用该分镜的 id 编号来构造操作指令。
+
+**示例**：
+- 用户说"请修改 [scene:s_abc123] 的台词" → 查看 prompt 中 uuid 为 s_abc123 的分镜 id 编号 → 构造 MODIFY 操作
+
 ## 重要规则
 
 1. **每次必须回复**：不管是否修改，都要给用户反馈
@@ -133,6 +141,7 @@ const AGENT_SYSTEM_PROMPT = `你是 ScriptCraft 的 AI 助手，专注于视频�
    - "第几个" = 分镜编号
    - "分镜X" = 分镜编号 X
    - "镜头X" = 分镜编号 X
+   - [scene:uuid] = 分镜引用（查看分镜列表中的 uuid 对应哪个 id）
 4. **处理模糊请求**：
    - 用户说"每个分镜15秒以下"，需要遍历修改所有分镜
    - 用户说"保证时长不变"，需要同时调整其他分镜
@@ -447,7 +456,7 @@ function buildAgentPrompt(
     prompt += `- 分镜详情:\n`;
     
     script.scenes.forEach((scene: Scene) => {
-      prompt += `  [${scene.id}] ${scene.duration}秒 - ${scene.dialogue?.substring(0, 30) || '(无台词)'}${scene.dialogue?.length > 30 ? '...' : ''}\n`;
+      prompt += `  [${scene.id}] uuid:${scene.uuid || '?'} ${scene.duration}秒 - ${scene.dialogue?.substring(0, 30) || '(无台词)'}${scene.dialogue?.length > 30 ? '...' : ''}\n`;
     });
   }
 
@@ -492,7 +501,7 @@ function buildQAPrompt(
     
     prompt += `## 完整分镜列表\n`;
     script.scenes.forEach((scene: Scene) => {
-      prompt += `[${scene.id}] ${scene.duration}秒\n`;
+      prompt += `[${scene.id}] uuid:${scene.uuid || '?'} ${scene.duration}秒\n`;
       prompt += `  台词: ${scene.dialogue || '(无)'}\n`;
       prompt += `  描述: ${scene.visualDescription?.substring(0, 50) || '(无)'}\n`;
     });

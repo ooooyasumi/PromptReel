@@ -8,7 +8,7 @@ import {
   CONTENT_STRUCTURE_PROMPT,
   BATCH_SCENE_GENERATION_PROMPT,
 } from '@/config/prompt_config';
-import { VideoScript, Scene } from '@/types/video';
+import { VideoScript, Scene, generateSceneUuid } from '@/types/video';
 
 // 长脚本批次大小配置
 const LONG_SCRIPT_BATCH_SIZE = 5; // 每批生成5个分镜
@@ -298,6 +298,7 @@ function generateWithChainOfThought(
                 const reindexedScenes = batchResult.scenes.map((scene: any, index: number) => ({
                   ...scene,
                   id: i + index + 1,
+                  uuid: scene.uuid || generateSceneUuid(),
                 }));
 
                 allScenes = [...allScenes, ...reindexedScenes];
@@ -587,6 +588,7 @@ function parseScriptResponse(content: string): VideoScript | null {
           category: parsed.category || '短视频',
           scenes: parsed.scenes.map((s: any, i: number) => ({
             id: s.id || i + 1,
+            uuid: s.uuid || generateSceneUuid(),
             visualDescription: s.visualDescription || '',
             dialogue: s.dialogue || '',
             promptEn: s.promptEn || '',

@@ -3,145 +3,178 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { HistoryDialog } from '@/components/HistoryDialog';
-import { VersionControlDialog } from '@/components/VersionControlDialog';
 import { SettingsDialog } from '@/components/SettingsDialog';
 import { useToast, ToastContainer } from '@/components/Toast';
-import { useAutoSave, SAVE_STATUS_TEXT, SAVE_STATUS_COLOR } from '@/hooks/use-auto-save';
-import { VideoScript, Scene, ChatMessage } from '@/types/video';
-import { formatDuration } from '@/lib/format';
+import { useAutoSave } from '@/hooks/use-auto-save';
+import { VideoScript, Scene, ChatMessage, ensureSceneUuids } from '@/types/video';
 import { HistoryRecord } from '@/types/history';
-import { MarkdownRenderer } from '@/components/MarkdownRenderer';
-import { SceneTag, MessageContent, TagInput } from '@/components/scene-tag';
-import { Loader2, Send, Edit2, Check, ArrowLeft, Sparkles, FileText, Save, Home, Copy, Cloud, CloudOff, Quote } from 'lucide-react';
+import { ChatArea } from '@/components/chat/ChatArea';
+import { SessionSidebar } from '@/components/chat/SessionSidebar';
+import { Loader2, Edit2, Check, Sparkles, FileText, Copy, Cloud, CloudOff, PanelRightClose, PanelRightOpen, Menu } from 'lucide-react';
+
+interface ChatMsg {
+  id: string;
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  content: string;
+  thinking?: string;
+  toolCalls?: Array<{
+    toolName: string;
+    arguments?: Record<string, any>;
+    success?: boolean;
+    summary?: string;
+    isExecuting?: boolean;
+  }>;
+  isStreaming?: boolean;
+}
 
 export default function ConfirmPromptPage() {
   const router = useRouter();
+  const { success: successToast, toasts } = useToast();
+
   const [script, setScript] = useState<VideoScript | null>(null);
   const [loading, setLoading] = useState(true);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [chatInput, setChatInput] = useState('');
-  const [isChatting, setIsChatting] = useState(false);
   const [editedScene, setEditedScene] = useState<number | null>(null);
-  const [editedPrompts, setEditedPrompts] = useState<{ [key: number]: { promptEn: string; promptZh: string } }>({});
-  const [highlightedScenes, setHighlightedScenes] = useState<number[]>([]); // 高亮显示变化的分镜
-  const [highlightedUuid, setHighlightedUuid] = useState<string | null>(null); // 高亮显示的分镜 uuid
-  const [chatMode, setChatMode] = useState<'agent' | 'qa'>('agent'); // AI对话模式
-  const chatContainerRef = useRef<HTMLDivElement>(null); // 对话容器引用
-  const userScrolledRef = useRef(false); // 用户是否手动滚动
-  const lastMessageIndexRef = useRef(chatMessages.length); // 上次消息数量
+  const [highlightedUuid, setHighlightedUuid] = useState<string | null>(null);
 
-  // Toast 提示
-  const { success, toasts } = useToast();
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMsg[]>([]);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [showScriptPanel, setShowScriptPanel] = useState(true);
+  const [showSidebar, setShowSidebar] = useState(false); // mobile overlay
 
-  // 自动保存 Hook
+  // Resizable panel: default 50% of available width
+  const [scriptPanelWidth, setScriptPanelWidth] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return Math.round((window.innerWidth - 260) / 2); // 260 = sidebar width
+    }
+    return 480;
+  });
+  const isDragging = useRef(false);
+  const dragStartX = useRef(0);
+  const dragStartWidth = useRef(0);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+
   const {
-    saveStatus,
-    save,
-    flush,
-    historyId,
-    setHistoryId,
+    saveStatus, save, flush, historyId, setHistoryId,
   } = useAutoSave(script, chatMessages, {
     debounceMs: 1500,
     saveOnUnmount: true,
     onSaveSuccess: (result) => {
-      if (result.historyId) {
-        sessionStorage.setItem('currentHistoryId', result.historyId);
-      }
+      if (result.historyId) sessionStorage.setItem('currentHistoryId', result.historyId);
     },
   });
 
+  // Init
   useEffect(() => {
-    // 从sessionStorage加载脚本
     const savedScript = sessionStorage.getItem('videoScript');
     const savedHistoryId = sessionStorage.getItem('currentHistoryId');
     const savedChatMessages = sessionStorage.getItem('chatMessages');
+    const savedSessionId = sessionStorage.getItem('currentSessionId');
 
     if (savedScript) {
-      setScript(JSON.parse(savedScript));
+      setScript(ensureSceneUuids(JSON.parse(savedScript)));
       setLoading(false);
     } else {
       router.push('/generate-script');
     }
-    if (savedHistoryId) {
-      setHistoryId(savedHistoryId);
-    }
-    if (savedChatMessages) {
-      setChatMessages(JSON.parse(savedChatMessages));
+    if (savedHistoryId) setHistoryId(savedHistoryId);
+    if (savedChatMessages) setChatMessages(JSON.parse(savedChatMessages));
+    if (savedSessionId) {
+      setSessionId(savedSessionId);
     }
   }, [router, setHistoryId]);
 
-  // 保存chatMessages到sessionStorage
-  useEffect(() => {
-    sessionStorage.setItem('chatMessages', JSON.stringify(chatMessages));
-  }, [chatMessages]);
-
-  // 自动保存：监听脚本变化
   useEffect(() => {
     if (script) {
-      // 同步到 sessionStorage
       sessionStorage.setItem('videoScript', JSON.stringify(script));
-      // 触发自动保存
       save();
     }
   }, [script, save]);
 
-  // 自动保存：监听对话记录变化
   useEffect(() => {
-    if (chatMessages.length > 0) {
-      // 触发自动保存（包含最新的 chatMessages）
-      save();
-    }
-  }, [chatMessages, save]);
+    if (script && chatMessages.length > 0) save();
+  }, [chatMessages, script, save]);
 
-  // 自动滚动到底部 - 当新消息时
   useEffect(() => {
-    if (chatMessages.length > lastMessageIndexRef.current) {
-      // 只有在用户没有手动滚动时才自动滚动
-      if (!userScrolledRef.current && chatContainerRef.current) {
-        chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
-      }
-      lastMessageIndexRef.current = chatMessages.length;
-    }
-  }, [chatMessages]);
+    if (sessionId) sessionStorage.setItem('currentSessionId', sessionId);
+  }, [sessionId]);
 
-  // 检测用户手动滚动
-  const handleScroll = useCallback(() => {
-    if (!chatContainerRef.current) return;
-    const { scrollTop, scrollHeight, clientHeight } = chatContainerRef.current;
-    // 如果用户滚动到底部附近（20px以内），认为用户想要跟随
-    const isAtBottom = scrollHeight - scrollTop - clientHeight < 20;
-    userScrolledRef.current = !isAtBottom;
+  const handleScriptChange = useCallback((newScript: VideoScript) => {
+    setScript(newScript);
+    sessionStorage.setItem('videoScript', JSON.stringify(newScript));
   }, []);
 
-  // 手动保存（立即保存，创建版本）
-  const handleManualSave = useCallback(async () => {
-    if (!script) {
-      success('没有可保存的脚本');
-      return;
-    }
-    // 手动保存时创建版本
-    await flush();
-    save({ createVersion: true, snapshotDescription: '用户手动保存', immediate: true });
-  }, [script, flush, save, success]);
-
-  // 选择历史记录
-  const handleSelectHistory = (record: HistoryRecord) => {
+  const handleSelectHistory = async (record: HistoryRecord) => {
     setScript(record.script);
     setHistoryId(record.id);
     sessionStorage.setItem('videoScript', JSON.stringify(record.script));
     sessionStorage.setItem('currentHistoryId', record.id);
     setChatMessages(record.chatMessages || []);
-    success(`已加载历史记录：${record.title}`);
+    successToast(`已加载项目：${record.title}`);
   };
 
-  // 处理快捷键 Ctrl+S / Command+S
+  const handleSelectSession = async (session: any) => {
+    setSessionId(session.id);
+    sessionStorage.setItem('currentSessionId', session.id);
+    try {
+      const parsed = JSON.parse(session.script);
+      if (parsed.scenes?.length) {
+        setScript(ensureSceneUuids(parsed));
+        sessionStorage.setItem('videoScript', JSON.stringify(parsed));
+      }
+    } catch {}
+    setShowSidebar(false); // close mobile sidebar on select
+  };
+
+  const updateSceneField = (sceneId: number, field: keyof Scene, value: any) => {
+    if (!script) return;
+    const newScript = {
+      ...script,
+      scenes: script.scenes.map(s =>
+        s.id === sceneId ? { ...s, [field]: value } : s
+      ),
+    };
+    if (field === 'duration') {
+      newScript.totalDuration = newScript.scenes.reduce((sum, s) => sum + s.duration, 0);
+    }
+    setScript(newScript);
+    sessionStorage.setItem('videoScript', JSON.stringify(newScript));
+  };
+
+  const copySceneContent = (scene: Scene, field: 'dialogue' | 'promptZh') => {
+    const text = scene[field] || '';
+    navigator.clipboard.writeText(text).then(() => {
+      const labels: Record<string, string> = { dialogue: '台词', promptZh: '提示词' };
+      successToast(`已复制${labels[field]}`);
+    });
+  };
+
+  const copySceneReference = (scene: Scene) => {
+    navigator.clipboard.writeText(`@分镜${scene.id}`).then(() => {
+      successToast(`已复制: @分镜${scene.id}`);
+    });
+  };
+
+  const handleGoToExport = () => {
+    if (!script) return;
+    sessionStorage.setItem('videoScript', JSON.stringify(script));
+    flush();
+    router.push('/export');
+  };
+
+  const handleManualSave = useCallback(async () => {
+    if (!script) return;
+    await flush();
+    successToast('已保存');
+  }, [script, flush, successToast]);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
@@ -149,684 +182,311 @@ export default function ConfirmPromptPage() {
         handleManualSave();
       }
     };
-
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleManualSave]);
 
-  // 点击进度指示器时的处理
-  const handleProgressClick = async (step: number) => {
-    // 保存当前状态（立即保存）
-    await flush();
+  // Resize drag
+  const handleResizeStart = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    isDragging.current = true;
+    dragStartX.current = e.clientX;
+    dragStartWidth.current = scriptPanelWidth;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  }, [scriptPanelWidth]);
 
-    // 跳转到对应页面
-    switch (step) {
-      case 1:
-        router.push('/generate-script');
-        break;
-      case 2:
-        // 当前页面，不做处理
-        break;
-      case 3:
-        router.push('/export');
-        break;
-    }
-  };
-
-  // 复制功能
-  const handleCopy = async (text: string, type: string = 'text') => {
-    try {
-      await navigator.clipboard.writeText(text);
-      success(`${type}已复制到剪贴板`);
-    } catch (error) {
-      console.error('复制失败:', error);
-      success('复制失败，请手动复制');
-    }
-  };
-
-  const handleCopyDescription = async () => {
-    if (!script) return;
-    const tags = script.tags.map(tag => `#${tag}`).join(' ');
-    const text = `${script.description} ${tags}`;
-    await handleCopy(text, '简介');
-  };
-
-  // 复制分镜引用到对话框
-  const handleCopyReference = async (scene: Scene) => {
-    const reference = `[scene:${scene.uuid}]`;
-    await navigator.clipboard.writeText(reference);
-    success(`分镜引用已复制到剪贴板`);
-    // 自动插入到对话框光标位置
-    const insertFn = (window as any).__tagInputInsertRef;
-    if (insertFn) {
-      insertFn(reference);
-    } else {
-      setChatInput(prev => prev + reference);
-    }
-  };
-
-  // 点击分镜引用跳转并高亮
-  const handleSceneReferenceClick = (uuid: string) => {
-    setHighlightedUuid(uuid);
-    // 滚动到对应分镜
-    const sceneIndex = script?.scenes.findIndex(s => s.uuid === uuid) ?? -1;
-    if (sceneIndex !== -1) {
-      setHighlightedScenes([script!.scenes[sceneIndex].id]);
-    }
-    // 3秒后取消高亮
-    setTimeout(() => {
-      setHighlightedUuid(null);
-      setHighlightedScenes([]);
-    }, 3000);
-  };
-
-  const handleChat = async () => {
-    if (!chatInput.trim() || isChatting) return;
-
-    const userMessage: ChatMessage = {
-      role: 'user',
-      content: chatInput.trim(),
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!isDragging.current) return;
+      const delta = dragStartX.current - e.clientX;
+      const containerWidth = containerRef.current?.offsetWidth || window.innerWidth;
+      // Min: 280px, Max: 60% of container
+      const newWidth = Math.max(280, Math.min(containerWidth * 0.6, dragStartWidth.current + delta));
+      setScriptPanelWidth(newWidth);
     };
-
-    setChatMessages((prev) => [...prev, userMessage]);
-    setIsChatting(true);
-    setChatInput('');
-    
-    // 用户发送消息后，自动跟随滚动
-    userScrolledRef.current = false;
-
-    try {
-      // 使用非流式 API（稳定可靠）
-      const response = await fetch('/api/script/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          message: chatInput.trim(),
-          currentScript: script,
-          mode: chatMode,
-          conversationHistory: chatMessages.slice(-10),
-        }),
-      });
-
-      const data = await response.json();
-
-      // 每次必有反馈
-      const aiReply = data.response || data.summary || '已收到你的消息';
-      
-      const assistantMessage: ChatMessage = {
-        role: 'assistant',
-        content: aiReply,
-      };
-      setChatMessages((prev) => [...prev, assistantMessage]);
-
-      // 如果有操作执行，更新高亮显示
-      if (data.changedScenes && data.changedScenes.length > 0) {
-        setHighlightedScenes(data.changedScenes);
-        setTimeout(() => setHighlightedScenes([]), 3000);
+    const handleMouseUp = () => {
+      if (isDragging.current) {
+        isDragging.current = false;
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
       }
-
-      // 如果返回了更新后的脚本
-      if (data.script) {
-        setScript(data.script);
-        sessionStorage.setItem('videoScript', JSON.stringify(data.script));
-        
-        if (data.validation) {
-          const validationMessage: ChatMessage = {
-            role: 'assistant',
-            content: `📊 当前状态：${data.validation.sceneCount}个分镜，${data.validation.totalDuration}秒`,
-          };
-          setChatMessages((prev) => [...prev, validationMessage]);
-        }
-        
-        save({ createVersion: true, snapshotDescription: 'AI 修改脚本', immediate: true });
-      }
-    } catch (error) {
-      const errorMessage: ChatMessage = {
-        role: 'assistant',
-        content: '抱歉，AI对话失败，请稍后重试。',
-      };
-      setChatMessages((prev) => [...prev, errorMessage]);
-    } finally {
-      setIsChatting(false);
-    }
-  };
-
-  const handleEditPrompt = (sceneId: number, field: 'promptEn' | 'promptZh', value: string) => {
-    setEditedPrompts((prev) => ({
-      ...prev,
-      [sceneId]: {
-        ...prev[sceneId],
-        [field]: value,
-      },
-    }));
-  };
-
-  const handleSavePrompt = (sceneId: number) => {
-    if (!script) return;
-
-    const updatedScenes = script.scenes.map((scene) => {
-      if (scene.id === sceneId && editedPrompts[sceneId]) {
-        return {
-          ...scene,
-          ...editedPrompts[sceneId],
-        };
-      }
-      return scene;
-    });
-
-    const updatedScript = {
-      ...script,
-      scenes: updatedScenes,
     };
-
-    setScript(updatedScript);
-    sessionStorage.setItem('videoScript', JSON.stringify(updatedScript));
-    setEditedScene(null);
-  };
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, []);
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
+      <div className="flex items-center justify-center min-h-screen">
         <Loader2 className="h-8 w-8 animate-spin text-purple-500" />
       </div>
     );
   }
 
-  if (!script) {
-    return null;
-  }
-
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-purple-50 to-pink-50 dark:from-gray-900 dark:via-blue-900 dark:to-purple-900">
-      <div className="container mx-auto px-4 py-8">
-        {/* 头部导航 */}
-        <div className="mb-6 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 to-purple-500 text-white">
-              <FileText className="h-5 w-5" />
-            </div>
-            <div className="flex flex-col justify-center">
-              <h1 className="text-3xl font-bold text-gray-900 dark:text-white bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent">灵感卷轴</h1>
-              <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">Prompt Reel</p>
-            </div>
+    <div className="h-screen flex flex-col bg-white dark:bg-gray-950">
+      {/* Header */}
+      <header className="flex items-center justify-between px-3 md:px-4 py-2 border-b bg-white dark:bg-gray-950 shrink-0">
+        <div className="flex items-center gap-2 md:gap-3">
+          {/* Mobile sidebar toggle */}
+          <Button variant="ghost" size="icon" className="h-8 w-8 md:hidden" onClick={() => setShowSidebar(!showSidebar)}>
+            <Menu className="h-4 w-4" />
+          </Button>
+          <div className="hidden md:flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-purple-500 to-pink-500 text-white">
+            <FileText className="h-4 w-4" />
           </div>
-          <div className="flex gap-2 items-center">
-            <VersionControlDialog
-              historyId={historyId}
-              onRevert={(snapshot) => {
-                if (snapshot.script) {
-                  setScript(snapshot.script);
-                  sessionStorage.setItem('videoScript', JSON.stringify(snapshot.script));
-                  // 同时恢复对话记录
-                  if (snapshot.chatMessages) {
-                    setChatMessages(snapshot.chatMessages);
-                    sessionStorage.setItem('chatMessages', JSON.stringify(snapshot.chatMessages));
-                  }
-                  success(`已回退到版本${snapshot.versionNumber}`);
-                }
-              }}
-            />
-            <HistoryDialog
-              onSelectHistory={handleSelectHistory}
-              currentScript={script}
-              onBeforeSelectHistory={() => flush()}
-            />
-            <SettingsDialog />
-            <Button
-              variant="outline"
-              onClick={() => router.push('/')}
-              className="rounded-full"
-            >
-              <Home className="mr-2 h-4 w-4" />
-              回到首页
-            </Button>
-          </div>
-        </div>
-
-        {/* 进度指示器 + 保存状态 */}
-        <div className="mb-8 flex items-center justify-between">
-          {/* 保存状态 - 左侧 */}
-          <div className="flex items-center gap-2 ml-4 min-w-[100px]">
-            {saveStatus === 'saving' ? (
-              <div className="flex items-center gap-1.5 text-sm text-blue-500">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>保存中...</span>
-              </div>
-            ) : saveStatus === 'saved' ? (
-              <div className="flex items-center gap-1.5 text-sm text-gray-700 dark:text-gray-300">
-                <Cloud className="h-4 w-4" />
-                <span>已同步</span>
-              </div>
-            ) : saveStatus === 'error' ? (
-              <div className="flex items-center gap-1.5 text-sm text-red-500 cursor-pointer hover:text-red-600" onClick={handleManualSave}>
-                <CloudOff className="h-4 w-4" />
-                <span>保存失败，点击重试</span>
-              </div>
-            ) : saveStatus === 'pending' ? (
-              <div className="flex items-center gap-1.5 text-sm text-amber-600">
-                <Cloud className="h-4 w-4" />
-                <span>待保存</span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-1.5 text-sm text-gray-400">
-                <Cloud className="h-4 w-4" />
-                <span>未编辑</span>
-              </div>
-            )}
-          </div>
-
-          {/* 进度指示器 - 中间 */}
-          <div className="flex items-center justify-center gap-4">
-            <div
-              className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
-              onClick={() => handleProgressClick(1)}
-            >
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-300 text-gray-600 font-semibold">
-                1
-              </div>
-              <span className="text-sm font-medium text-gray-500">生成脚本</span>
-            </div>
-            <div className="h-0.5 w-12 bg-gray-300 dark:bg-gray-700" />
-            <div
-              className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
-              onClick={() => handleProgressClick(2)}
-            >
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-500 text-white font-semibold">
-                2
-              </div>
-              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">确认提示词</span>
-            </div>
-            <div className="h-0.5 w-12 bg-gray-300 dark:bg-gray-700" />
-            <div
-              className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
-              onClick={() => handleProgressClick(3)}
-            >
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-300 text-gray-600 font-semibold">
-                3
-              </div>
-              <span className="text-sm font-medium text-gray-500">导出脚本</span>
-            </div>
-          </div>
-
-          {/* 右侧占位，保持进度居中 */}
-          <div className="min-w-[100px]" />
-        </div>
-
-        <div className="grid gap-6 lg:grid-cols-3 items-stretch">
-          {/* 左侧：视频概览和AI对话 */}
-          <div className="lg:col-span-1 space-y-6 sticky top-4 self-start">
-            {/* 视频概览卡片 */}
-            <Card className="shadow-xl">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Sparkles className="h-5 w-5 text-purple-500" />
-                  视频概览
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <Label className="text-sm font-semibold">标题</Label>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => handleCopy(script.title, '标题')}
-                      className="h-8 w-8 p-0"
-                    >
-                      <Copy className="h-4 w-4" />
-                    </Button>
-                  </div>
-                  <p className="mt-1 text-base text-gray-700 dark:text-gray-300">{script.title}</p>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between">
-                    <Label className="text-sm font-semibold">简介</Label>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={handleCopyDescription}
-                      className="h-8 w-8 p-0"
-                    >
-                      <Copy className="h-4 w-4" />
-                    </Button>
-                  </div>
-                  <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">{script.description}</p>
-                </div>
-                <div>
-                  <Label className="text-sm font-semibold">主题</Label>
-                  <p className="mt-1 text-base text-gray-700 dark:text-gray-300">{script.theme}</p>
-                </div>
-                <div>
-                  <Label className="text-sm font-semibold">类别</Label>
-                  <p className="mt-1 text-base text-gray-700 dark:text-gray-300">{script.category}</p>
-                </div>
-                <div>
-                  <Label className="text-sm font-semibold">标签</Label>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {script.tags.map((tag, index) => (
-                      <Badge key={index} variant="secondary" className="text-xs">
-                        {tag}
-                      </Badge>
-                    ))}
-                  </div>
-                </div>
-                <div className="pt-4 border-t">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold">总时长</span>
-                    <span className="text-lg font-bold text-purple-600">{formatDuration(script.totalDuration)}</span>
-                  </div>
-                  <div className="flex items-center justify-between mt-2">
-                    <span className="text-sm font-semibold">分镜数量</span>
-                    <span className="text-lg font-bold text-blue-600">{script.scenes.length}个</span>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* AI对话卡片 */}
-            <Card className="shadow-xl">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Sparkles className="h-5 w-5 text-purple-500" />
-                  AI助手
-                </CardTitle>
-                <CardDescription>
-                  与AI对话，修改脚本、增删分镜
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div 
-                  ref={chatContainerRef}
-                  onScroll={handleScroll}
-                  className="h-[300px] overflow-y-auto pr-4 space-y-4"
+          <h1 className="text-base md:text-lg font-bold bg-gradient-to-r from-purple-600 to-pink-600 bg-clip-text text-transparent hidden md:block">
+            灵感卷轴
+          </h1>
+          {/* Progress */}
+          <div className="flex items-center gap-1.5 md:gap-2 ml-1 md:ml-4">
+            {[
+              { num: 1, label: '生成', path: '/generate-script' },
+              { num: 2, label: '编辑', path: '/confirm-prompt', active: true },
+              { num: 3, label: '导出', path: '/export' },
+            ].map((step, i, arr) => (
+              <div key={step.num} className="flex items-center gap-1">
+                <div
+                  className={`flex h-5 w-5 md:h-6 md:w-6 items-center justify-center rounded-full text-[10px] md:text-xs font-semibold cursor-pointer transition-colors ${
+                    step.active
+                      ? 'bg-purple-500 text-white'
+                      : 'bg-gray-200 text-gray-500 dark:bg-gray-700 hover:bg-purple-300'
+                  }`}
+                  onClick={() => router.push(step.path)}
                 >
-                  <div className="space-y-4">
-                    {chatMessages.length === 0 ? (
-                      <div className="flex items-center justify-center h-full text-sm text-gray-500">
-                        开始与AI对话，我可以帮你修改脚本...
-                      </div>
-                    ) : (
-                      chatMessages.map((msg, index) => (
-                        <div
-                          key={index}
-                          className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                        >
-                          <div
-                            className={`max-w-[80%] rounded-lg p-3 text-sm overflow-x-hidden ${
-                              msg.role === 'user'
-                                ? 'bg-blue-500 text-white'
-                                : 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200'
-                            }`}
-                          >
-                            {msg.role === 'user' ? (
-                              // 用户消息：支持 [scene:xxx] 解析
-                              <MessageContent
-                                content={msg.content}
-                                scenes={script?.scenes || []}
-                                onSceneClick={handleSceneReferenceClick}
-                              />
-                            ) : (
-                              // AI 消息：Markdown 渲染 + [scene:xxx] 解析
-                              <div className="markdown-content [&_p]:mb-2 [&_p:last-child]:mb-0 [&_strong]:font-semibold [&_em]:italic [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_li]:my-1 [&_table]:border-collapse [&_table]:w-full [&_th]:border [&_th]:border-gray-300 [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:border-gray-300 [&_td]:px-2 [&_td]:py-1 [&_code]:bg-gray-200 [&_code]:dark:bg-gray-700 [&_code]:px-1 [&_code]:rounded [&_pre]:bg-gray-200 [&_pre]:dark:bg-gray-700 [&_pre]:p-2 [&_pre]:rounded [&_pre]:overflow-x-auto [&_pre_code]:bg-transparent">
-                                <MarkdownRenderer>
-                                  {msg.content || '*正在思考...*'}
-                                </MarkdownRenderer>
-                                {msg.content && /\[scene:\[^\]]+\]/.test(msg.content) && (
-                                  <div className="mt-2 pt-2 border-t border-gray-200 dark:border-gray-700">
-                                    <span className="text-xs text-gray-500 mr-2">快速跳转：</span>
-                                    <MessageContent
-                                      content={msg.content}
-                                      scenes={script?.scenes || []}
-                                      onSceneClick={handleSceneReferenceClick}
-                                    />
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
+                  {step.num}
                 </div>
-                <Separator className="my-4" />
-                
-                {/* AI 模式切换 */}
-                <div className="flex items-center gap-2 mb-3">
-                  <span className="text-xs text-gray-500">AI模式：</span>
-                  <div className="flex rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => setChatMode('agent')}
-                      className={`px-3 py-1.5 text-xs font-medium transition-colors ${
-                        chatMode === 'agent'
-                          ? 'bg-purple-500 text-white'
-                          : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      Agent模式
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setChatMode('qa')}
-                      className={`px-3 py-1.5 text-xs font-medium transition-colors ${
-                        chatMode === 'qa'
-                          ? 'bg-purple-500 text-white'
-                          : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      问答模式
-                    </button>
-                  </div>
-                  <span className="text-xs text-gray-400">
-                    {chatMode === 'agent' ? '可修改脚本' : '仅问答'}
-                  </span>
-                </div>
-                
-                <div className="flex gap-2 items-end">
-                  <div className="flex-1">
-                    <TagInput
-                      value={chatInput}
-                      onChange={setChatInput}
-                      scenes={script?.scenes || []}
-                      onSceneClick={handleSceneReferenceClick}
-                      placeholder="输入你的需求... (Enter发送，Shift+Enter换行)"
-                      disabled={isChatting}
-                      onSend={handleChat}
-                    />
-                  </div>
-                  <Button
-                    onClick={handleChat}
-                    disabled={isChatting || !chatInput.trim()}
-                    size="icon"
-                    className="flex-shrink-0"
-                  >
-                    {isChatting ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Send className="h-4 w-4" />
-                    )}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
+                <span className={`text-[10px] md:text-xs ${step.active ? 'font-medium text-gray-700 dark:text-gray-300' : 'text-gray-400'}`}>
+                  {step.label}
+                </span>
+                {i < arr.length - 1 && <div className="h-0.5 w-2 md:w-4 bg-gray-300 dark:bg-gray-700" />}
+              </div>
+            ))}
           </div>
+        </div>
 
-          {/* 右侧：分镜列表 */}
-          <div className="lg:col-span-2 h-full">
-            <Card className="shadow-xl h-full flex flex-col">
-              <CardHeader>
-                <CardTitle>分镜头脚本</CardTitle>
-                <CardDescription>
-                  每个镜头的台词和视频生成提示词
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex-1 min-h-0 relative">
-                <ScrollArea className="absolute inset-0 w-full pr-4">
-                  <div className="space-y-4">
-                    {script.scenes.map((scene, index) => (
-                      <Card 
-                        key={scene.id} 
-                        id={`scene-${scene.uuid}`}
-                        className={`border-2 transition-all duration-500 ${
-                          highlightedScenes.includes(scene.id) || highlightedUuid === scene.uuid
-                            ? 'border-yellow-400 bg-yellow-50 dark:bg-yellow-900/20 ring-2 ring-yellow-400'
-                            : 'border-gray-200 dark:border-gray-700'
+        <div className="flex items-center gap-1 md:gap-2">
+          <div className="hidden md:flex items-center gap-1.5 text-xs text-gray-500 mr-1">
+            {saveStatus === 'saving' && <><Loader2 className="h-3 w-3 animate-spin" />保存中...</>}
+            {saveStatus === 'saved' && <><Cloud className="h-3 w-3" />已同步</>}
+            {saveStatus === 'error' && <><CloudOff className="h-3 w-3 text-red-500" />保存失败</>}
+          </div>
+          <Button variant="outline" size="sm" className="h-7 md:h-8 text-xs" onClick={handleManualSave}>保存</Button>
+          <Button size="sm" className="h-7 md:h-8 text-xs bg-gradient-to-r from-purple-500 to-pink-500 text-white" onClick={handleGoToExport}>
+            导出
+          </Button>
+          <HistoryDialog
+            script={script}
+            currentScript={script}
+            onSelectHistory={handleSelectHistory}
+            onBeforeSelectHistory={() => flush()}
+            onSaveHistory={() => handleManualSave()}
+          />
+          <SettingsDialog />
+        </div>
+      </header>
+
+      {/* Main content */}
+      <div className="flex-1 flex overflow-hidden relative" ref={containerRef}>
+        {/* Mobile sidebar backdrop */}
+        {showSidebar && (
+          <div className="md:hidden fixed inset-0 bg-black/30 z-10" onClick={() => setShowSidebar(false)} />
+        )}
+
+        {/* Left: Session Sidebar — hidden on mobile, overlay when toggled */}
+        <div className={`shrink-0 border-r bg-gray-50/50 dark:bg-gray-900/50
+          ${showSidebar ? 'fixed left-0 top-0 bottom-0 z-20 w-64 shadow-xl' : 'hidden'}
+          md:relative md:block md:w-64`}
+        >
+          <SessionSidebar
+            activeSessionId={sessionId}
+            onSelectSession={handleSelectSession}
+            onNewSession={() => setShowSidebar(false)}
+          />
+        </div>
+
+        {/* Center: Chat Area */}
+        <div className="flex-1 flex flex-col min-w-0">
+          <ChatArea
+            sessionId={sessionId}
+            script={script}
+            onScriptChange={handleScriptChange}
+            messages={messages}
+            onMessagesChange={setMessages}
+            isStreaming={isStreaming}
+            onStreamingChange={setIsStreaming}
+          />
+        </div>
+
+        {/* Resize Handle */}
+        {showScriptPanel && (
+          <div
+            className="hidden md:flex w-1.5 bg-gray-200 dark:bg-gray-700 hover:bg-purple-400 dark:hover:bg-purple-500 cursor-col-resize shrink-0 transition-colors items-center justify-center group"
+            onMouseDown={handleResizeStart}
+          />
+        )}
+
+        {/* Right: Script Preview */}
+        {showScriptPanel && (
+          <div
+            className="shrink-0 border-l bg-gray-50/30 dark:bg-gray-900/30 flex flex-col"
+            style={{ width: `min(${scriptPanelWidth}px, 100vw)` }}
+          >
+            <div className="flex items-center justify-between px-3 py-2 border-b shrink-0">
+              <h2 className="text-xs md:text-sm font-semibold text-gray-700 dark:text-gray-300">
+                脚本 {script && <Badge variant="secondary" className="ml-1.5 text-[10px] md:text-xs">{script.scenes.length}镜</Badge>}
+              </h2>
+              <div className="flex items-center gap-1">
+                <span className="hidden md:inline text-[10px] text-gray-400">拖拽分隔线调整</span>
+                <Button variant="ghost" size="icon" className="h-5 w-5 md:h-6 md:w-6" onClick={() => setShowScriptPanel(false)}>
+                  <PanelRightClose className="h-3 w-3 md:h-4 md:w-4" />
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto">
+              <div className="p-2 md:p-3 space-y-2 md:space-y-3">
+                {script && (
+                  <>
+                    {/* Script info */}
+                    <div className="px-1 space-y-0.5">
+                      <p className="font-semibold text-xs md:text-sm">{script.title || '(无标题)'}</p>
+                      <p className="text-[10px] md:text-xs text-gray-500">
+                        {script.totalDuration}秒 · {script.type || '短视频'}
+                      </p>
+                    </div>
+                    <Separator />
+
+                    {/* Scene cards */}
+                    {script.scenes.map((scene) => (
+                      <Card
+                        key={scene.uuid || scene.id}
+                        className={`transition-all ${
+                          highlightedUuid === scene.uuid ? 'ring-2 ring-purple-400 shadow-lg' : 'hover:shadow-sm'
                         }`}
+                        id={`scene-${scene.id}`}
                       >
-                        <CardHeader className="pb-4">
-                          <div className="flex items-start justify-between">
-                            <div className="flex items-center gap-3">
-                              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-purple-500 to-pink-500 text-white font-bold">
-                                {scene.id}
+                        <CardContent className="p-2 md:p-3 space-y-1.5 md:space-y-2">
+                          {/* Header row */}
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-1.5">
+                              <Badge variant="default" className="h-4 md:h-5 px-1 md:px-1.5 text-[10px] md:text-xs">#{scene.id}</Badge>
+                              <span className="text-[10px] md:text-xs text-gray-500">{scene.duration}秒</span>
+                            </div>
+                            <div className="flex items-center gap-0.5">
+                              <button onClick={() => copySceneReference(scene)} className="text-gray-400 hover:text-purple-500 p-0.5" title="复制引用">
+                                <Copy className="h-2.5 w-2.5 md:h-3 md:w-3" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {editedScene === scene.id ? (
+                            /* Edit mode */
+                            <div className="space-y-1.5">
+                              <div>
+                                <label className="text-[9px] md:text-[10px] text-gray-400 font-medium">提示词</label>
+                                <Textarea
+                                  value={scene.promptZh}
+                                  onChange={(e) => updateSceneField(scene.id, 'promptZh', e.target.value)}
+                                  className="text-[11px] md:text-xs resize-none mt-0.5"
+                                  rows={2}
+                                  placeholder="输入提示词..."
+                                />
                               </div>
                               <div>
-                                <div className="flex items-center gap-2">
-                                  <CardTitle className="text-lg">镜头 {scene.id}</CardTitle>
-                                  <SceneTag 
-                                    uuid={scene.uuid} 
-                                    sceneIndex={index}
-                                    onClick={handleSceneReferenceClick}
-                                   
-                                  />
-                                </div>
-                                <div className="flex items-center gap-2 mt-1">
-                                  <Badge variant="outline" className="text-xs">
-                                    {scene.duration}秒
-                                  </Badge>
-                                  <Badge variant="secondary" className="text-xs">
-                                    9:16竖屏
-                                  </Badge>
-                                </div>
+                                <label className="text-[9px] md:text-[10px] text-gray-400 font-medium">台词</label>
+                                <Textarea
+                                  value={scene.dialogue}
+                                  onChange={(e) => updateSceneField(scene.id, 'dialogue', e.target.value)}
+                                  className="text-[11px] md:text-xs resize-none mt-0.5"
+                                  rows={2}
+                                  placeholder="输入台词..."
+                                />
                               </div>
-                            </div>
-                            <div className="flex items-center gap-1">
-                              {/* 复制引用按钮 */}
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handleCopyReference(scene)}
-                                title="复制引用到对话框"
-                                className="h-8 w-8 p-0 text-purple-500 hover:text-purple-600 hover:bg-purple-50"
-                              >
-                                <Quote className="h-4 w-4" />
+                              <div className="flex items-center gap-2">
+                                <label className="text-[9px] md:text-[10px] text-gray-400 font-medium">时长(秒)</label>
+                                <input
+                                  type="number"
+                                  value={scene.duration}
+                                  onChange={(e) => updateSceneField(scene.id, 'duration', Math.max(1, parseInt(e.target.value) || 5))}
+                                  className="w-14 text-[11px] md:text-xs px-1.5 py-0.5 border rounded"
+                                  min={1} max={60}
+                                />
+                              </div>
+                              <Button size="sm" className="h-6 md:h-7 text-[10px] md:text-xs w-full" onClick={() => setEditedScene(null)}>
+                                <Check className="h-3 w-3 mr-1" />完成编辑
                               </Button>
-                              {editedScene !== scene.id ? (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => setEditedScene(scene.id)}
-                                >
-                                  <Edit2 className="h-4 w-4" />
-                                </Button>
-                              ) : (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => handleSavePrompt(scene.id)}
-                                >
-                                  <Check className="h-4 w-4" />
-                                </Button>
-                              )}
                             </div>
-                          </div>
-                        </CardHeader>
-                        <CardContent className="space-y-4">
-                          {/* 视觉描述 */}
-                          <div>
-                            <Label className="text-sm font-semibold">视觉描述</Label>
-                            <p className="mt-1 text-sm text-gray-700 dark:text-gray-300">
-                              {scene.visualDescription}
-                            </p>
-                          </div>
-
-                          {/* 台词 */}
-                          <div>
-                            <Label className="text-sm font-semibold">台词</Label>
-                            <p className="mt-1 text-base text-gray-900 dark:text-white font-medium">
-                              {scene.dialogue}
-                            </p>
-                          </div>
-
-                          {/* 英文提示词 */}
-                          <div>
-                            <div className="flex items-center justify-between">
-                              <Label className="text-sm font-semibold">英文视频生成提示词</Label>
-                              {editedScene !== scene.id && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => handleCopy(scene.promptEn, '英文提示词')}
-                                  className="h-8 w-8 p-0"
+                          ) : (
+                            /* Display mode */
+                            <>
+                              {/* PromptZh */}
+                              <div className="flex items-start justify-between gap-1">
+                                <p className="text-[11px] md:text-xs text-gray-700 dark:text-gray-300 leading-relaxed flex-1 line-clamp-3">
+                                  {scene.promptZh || <span className="text-gray-400 italic">(无提示词)</span>}
+                                </p>
+                                <button
+                                  onClick={() => copySceneContent(scene, 'promptZh')}
+                                  className="text-gray-300 hover:text-purple-400 shrink-0 mt-0.5"
+                                  title="复制提示词"
                                 >
-                                  <Copy className="h-4 w-4" />
-                                </Button>
-                              )}
-                            </div>
-                            {editedScene === scene.id ? (
-                              <Textarea
-                                value={
-                                  editedPrompts[scene.id]?.promptEn || scene.promptEn
-                                }
-                                onChange={(e) =>
-                                  handleEditPrompt(scene.id, 'promptEn', e.target.value)
-                                }
-                                rows={3}
-                                className="mt-1 text-sm resize-none"
-                              />
-                            ) : (
-                              <div className="mt-1 rounded-lg bg-gray-50 p-3 text-sm text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                                {scene.promptEn}
+                                  <Copy className="h-2.5 w-2.5 md:h-3 md:w-3" />
+                                </button>
                               </div>
-                            )}
-                          </div>
 
-                          {/* 中文提示词 */}
-                          <div>
-                            <div className="flex items-center justify-between">
-                              <Label className="text-sm font-semibold">中文视频生成提示词</Label>
-                              {editedScene !== scene.id && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => handleCopy(scene.promptZh, '中文提示词')}
-                                  className="h-8 w-8 p-0"
+                              {/* Dialogue */}
+                              <div className="flex items-start justify-between gap-1">
+                                <p className="text-[11px] md:text-xs text-gray-500 leading-relaxed flex-1 line-clamp-2">
+                                  {scene.dialogue || <span className="text-gray-400 italic">(无台词)</span>}
+                                </p>
+                                <button
+                                  onClick={() => copySceneContent(scene, 'dialogue')}
+                                  className="text-gray-300 hover:text-purple-400 shrink-0 mt-0.5"
+                                  title="复制台词"
                                 >
-                                  <Copy className="h-4 w-4" />
-                                </Button>
-                              )}
-                            </div>
-                            {editedScene === scene.id ? (
-                              <Textarea
-                                value={
-                                  editedPrompts[scene.id]?.promptZh || scene.promptZh
-                                }
-                                onChange={(e) =>
-                                  handleEditPrompt(scene.id, 'promptZh', e.target.value)
-                                }
-                                rows={2}
-                                className="mt-1 text-sm resize-none"
-                              />
-                            ) : (
-                              <div className="mt-1 rounded-lg bg-gray-50 p-3 text-sm text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                                {scene.promptZh}
+                                  <Copy className="h-2.5 w-2.5 md:h-3 md:w-3" />
+                                </button>
                               </div>
-                            )}
-                          </div>
+
+                              {/* Edit button */}
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-5 md:h-6 text-[10px] md:text-xs"
+                                onClick={() => setEditedScene(scene.id)}
+                              >
+                                <Edit2 className="h-2.5 w-2.5 md:h-3 md:w-3 mr-1" />编辑
+                              </Button>
+                            </>
+                          )}
                         </CardContent>
                       </Card>
                     ))}
-                  </div>
-                </ScrollArea>
-              </CardContent>
-            </Card>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
-        </div>
+        )}
+
+        {/* Toggle when panel collapsed */}
+        {!showScriptPanel && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="absolute right-0 top-1/2 -translate-y-1/2 h-8 w-8 rounded-l-lg border bg-white dark:bg-gray-900 shadow-md z-10"
+            onClick={() => setShowScriptPanel(true)}
+          >
+            <PanelRightOpen className="h-4 w-4" />
+          </Button>
+        )}
       </div>
 
-      {/* Toast 提示 */}
       <ToastContainer toasts={toasts} />
     </div>
   );

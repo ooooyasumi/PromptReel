@@ -66,6 +66,13 @@ class LLMClient {
   }
 
   async *stream(messages: Message[], options: LLMInvokeOptions = {}): AsyncGenerator<string> {
+    for await (const event of this.streamEvents(messages, options)) {
+      if (event.type === 'content') yield event.content;
+    }
+  }
+
+  /** 流式调用 LLM，返回带类型的事件（支持 thinking/reasoning tokens） */
+  async *streamEvents(messages: Message[], options: LLMInvokeOptions = {}): AsyncGenerator<StreamEvent> {
     const response = await fetch(`${this.baseUrl}`, {
       method: 'POST',
       headers: {
@@ -109,8 +116,18 @@ class LLMClient {
 
         try {
           const parsed = JSON.parse(data);
-          const delta = parsed.choices?.[0]?.delta?.content;
-          if (delta) yield delta;
+          const delta = parsed.choices?.[0]?.delta;
+          if (!delta) continue;
+          // Thinking/reasoning tokens (DeepSeek R1, Claude extended thinking, etc.)
+          if (delta.reasoning_content) {
+            yield { type: 'thinking', content: delta.reasoning_content };
+          }
+          if (delta.thinking) {
+            yield { type: 'thinking', content: delta.thinking };
+          }
+          if (delta.content) {
+            yield { type: 'content', content: delta.content };
+          }
         } catch {
           // skip parse errors
         }
@@ -130,6 +147,12 @@ export interface LLMChatOptions {
 }
 
 export interface LLMResponse {
+  content: string;
+  thinking?: string;  // 思考过程（如果模型支持 reasoning）
+}
+
+export interface StreamEvent {
+  type: 'content' | 'thinking';
   content: string;
 }
 

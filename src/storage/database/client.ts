@@ -105,7 +105,79 @@ function initSchema(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    -- Sessions: 独立对话会话，每个 session 持有一个脚本状态
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      script TEXT NOT NULL DEFAULT '{"scenes":[],"totalDuration":0}',
+      skill_id TEXT,
+      summary TEXT,  -- 上下文压缩摘要
+      summarized_message_ids TEXT DEFAULT '[]',  -- 已压缩的消息 ID 列表 JSON
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (skill_id) REFERENCES skills(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at DESC);
+
+    -- Messages: session 内的对话消息
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'system', 'tool')),
+      content TEXT NOT NULL DEFAULT '',
+      thinking TEXT,
+      tool_calls TEXT,
+      tool_results TEXT,
+      token_count INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(session_id, created_at);
+
+    -- Memories: 跨 session 持久化记忆
+    CREATE TABLE IF NOT EXISTS memories (
+      id TEXT PRIMARY KEY,
+      key TEXT NOT NULL UNIQUE,
+      value TEXT NOT NULL,
+      category TEXT DEFAULT 'general' CHECK(category IN ('style', 'rule', 'preference', 'fact', 'general')),
+      importance INTEGER DEFAULT 5,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_memories_key ON memories(key);
+    CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category);
+
+    -- Skills: 可加载的提示词模板（进化自 agents）
+    CREATE TABLE IF NOT EXISTS skills (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      system_prompt TEXT NOT NULL,
+      tools TEXT DEFAULT '[]',
+      constraints TEXT,
+      examples TEXT,
+      icon TEXT DEFAULT 'sparkles',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
+
+  // Migrate agents to skills if skills table is empty
+  const skillCount = (db.prepare('SELECT COUNT(*) as c FROM skills').get() as any).c;
+  if (skillCount === 0) {
+    const agents = db.prepare('SELECT * FROM agents').all() as any[];
+    if (agents.length > 0) {
+      const insert = db.prepare('INSERT INTO skills (id, name, description, system_prompt, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)');
+      for (const agent of agents) {
+        insert.run(agent.id, agent.name, '', agent.prompt, agent.created_at, agent.updated_at);
+      }
+    }
+  }
 }
 
 function generateId(): string {
@@ -429,6 +501,244 @@ export function seedScriptHistory(rows: Array<{ id: string; title: string; theme
   for (const row of rows) {
     insert.run(row.id, row.title, row.theme, row.script, row.chat_messages, row.created_at, row.updated_at);
   }
+}
+
+// ============================================================================
+// Sessions
+// ============================================================================
+
+export interface SessionRow {
+  id: string;
+  title: string;
+  script: string;
+  skill_id: string | null;
+  summary: string | null;
+  summarized_message_ids: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export function getSessions(): SessionRow[] {
+  return getDb().prepare('SELECT * FROM sessions ORDER BY updated_at DESC').all() as SessionRow[];
+}
+
+export function getSessionById(id: string): SessionRow | undefined {
+  return getDb().prepare('SELECT * FROM sessions WHERE id = ?').get(id) as SessionRow | undefined;
+}
+
+export function createSession(title: string, script?: string, skillId?: string): SessionRow {
+  const id = generateId();
+  const ts = now();
+  getDb().prepare(
+    'INSERT INTO sessions (id, title, script, skill_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(id, title, script || '{"scenes":[],"totalDuration":0}', skillId || null, ts, ts);
+  return getSessionById(id)!;
+}
+
+export function updateSession(id: string, data: {
+  title?: string;
+  script?: string;
+  skill_id?: string | null;
+  summary?: string | null;
+  summarized_message_ids?: string;
+}): SessionRow | undefined {
+  const sets: string[] = [];
+  const vals: any[] = [];
+  if (data.title !== undefined) { sets.push('title = ?'); vals.push(data.title); }
+  if (data.script !== undefined) { sets.push('script = ?'); vals.push(data.script); }
+  if (data.skill_id !== undefined) { sets.push('skill_id = ?'); vals.push(data.skill_id); }
+  if (data.summary !== undefined) { sets.push('summary = ?'); vals.push(data.summary); }
+  if (data.summarized_message_ids !== undefined) { sets.push('summarized_message_ids = ?'); vals.push(data.summarized_message_ids); }
+  if (sets.length === 0) return getSessionById(id);
+  sets.push("updated_at = ?"); vals.push(now());
+  vals.push(id);
+  getDb().prepare(`UPDATE sessions SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+  return getSessionById(id);
+}
+
+export function deleteSession(id: string): boolean {
+  const result = getDb().prepare('DELETE FROM sessions WHERE id = ?').run(id);
+  return result.changes > 0;
+}
+
+// ============================================================================
+// Messages
+// ============================================================================
+
+export interface MessageRow {
+  id: string;
+  session_id: string;
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  content: string;
+  thinking: string | null;
+  tool_calls: string | null;
+  tool_results: string | null;
+  token_count: number;
+  created_at: string;
+}
+
+export function getMessages(sessionId: string, limit = 100): MessageRow[] {
+  return getDb().prepare(
+    'SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC LIMIT ?'
+  ).all(sessionId, limit) as MessageRow[];
+}
+
+export function getRecentMessages(sessionId: string, limit = 40): MessageRow[] {
+  return getDb().prepare(
+    'SELECT * FROM messages WHERE session_id = ? ORDER BY created_at DESC LIMIT ?'
+  ).all(sessionId, limit).reverse() as MessageRow[];
+}
+
+export function getMessageById(id: string): MessageRow | undefined {
+  return getDb().prepare('SELECT * FROM messages WHERE id = ?').get(id) as MessageRow | undefined;
+}
+
+export function createMessage(data: {
+  sessionId: string;
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  content: string;
+  thinking?: string;
+  toolCalls?: string;
+  toolResults?: string;
+  tokenCount?: number;
+}): MessageRow {
+  const id = generateId();
+  getDb().prepare(
+    'INSERT INTO messages (id, session_id, role, content, thinking, tool_calls, tool_results, token_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(id, data.sessionId, data.role, data.content, data.thinking || null, data.toolCalls || null, data.toolResults || null, data.tokenCount || 0, now());
+  return getMessageById(id)!;
+}
+
+export function deleteMessages(sessionId: string): void {
+  getDb().prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
+}
+
+export function countMessages(sessionId: string): number {
+  const row = getDb().prepare('SELECT COUNT(*) as c FROM messages WHERE session_id = ?').get(sessionId) as any;
+  return row.c;
+}
+
+// ============================================================================
+// Memories
+// ============================================================================
+
+export interface MemoryRow {
+  id: string;
+  key: string;
+  value: string;
+  category: 'style' | 'rule' | 'preference' | 'fact' | 'general';
+  importance: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export function getMemories(category?: string): MemoryRow[] {
+  if (category) {
+    return getDb().prepare(
+      'SELECT * FROM memories WHERE category = ? ORDER BY importance DESC, updated_at DESC'
+    ).all(category) as MemoryRow[];
+  }
+  return getDb().prepare('SELECT * FROM memories ORDER BY importance DESC, updated_at DESC').all() as MemoryRow[];
+}
+
+export function searchMemories(query: string): MemoryRow[] {
+  const pattern = `%${query}%`;
+  return getDb().prepare(
+    'SELECT * FROM memories WHERE key LIKE ? OR value LIKE ? ORDER BY importance DESC'
+  ).all(pattern, pattern) as MemoryRow[];
+}
+
+export function getMemoryByKey(key: string): MemoryRow | undefined {
+  return getDb().prepare('SELECT * FROM memories WHERE key = ?').get(key) as MemoryRow | undefined;
+}
+
+export function createMemory(key: string, value: string, category = 'general', importance = 5): MemoryRow {
+  const id = generateId();
+  const ts = now();
+  getDb().prepare(
+    'INSERT INTO memories (id, key, value, category, importance, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(id, key, value, category, importance, ts, ts);
+  return getDb().prepare('SELECT * FROM memories WHERE id = ?').get(id) as MemoryRow;
+}
+
+// upsert: if key exists, update; otherwise create
+export function upsertMemory(key: string, value: string, category = 'general', importance = 5): MemoryRow {
+  const existing = getMemoryByKey(key);
+  if (existing) {
+    const sets = ['value = ?', 'category = ?', 'importance = ?', "updated_at = ?"];
+    getDb().prepare(`UPDATE memories SET ${sets.join(', ')} WHERE id = ?`).run(value, category, importance, now(), existing.id);
+    return getDb().prepare('SELECT * FROM memories WHERE id = ?').get(existing.id) as MemoryRow;
+  }
+  return createMemory(key, value, category, importance);
+}
+
+export function deleteMemoryByKey(key: string): boolean {
+  const result = getDb().prepare('DELETE FROM memories WHERE key = ?').run(key);
+  return result.changes > 0;
+}
+
+// ============================================================================
+// Skills
+// ============================================================================
+
+export interface SkillRow {
+  id: string;
+  name: string;
+  description: string;
+  system_prompt: string;
+  tools: string;        // JSON array of tool names
+  constraints: string | null;
+  examples: string | null;
+  icon: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export function getSkills(): SkillRow[] {
+  return getDb().prepare('SELECT * FROM skills ORDER BY created_at DESC').all() as SkillRow[];
+}
+
+export function getSkillById(id: string): SkillRow | undefined {
+  return getDb().prepare('SELECT * FROM skills WHERE id = ?').get(id) as SkillRow | undefined;
+}
+
+export function createSkill(name: string, systemPrompt: string, description = '', tools = '[]'): SkillRow {
+  const id = generateId();
+  const ts = now();
+  getDb().prepare(
+    'INSERT INTO skills (id, name, description, system_prompt, tools, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(id, name, description, systemPrompt, tools, ts, ts);
+  return getSkillById(id)!;
+}
+
+export function updateSkill(id: string, data: {
+  name?: string;
+  description?: string;
+  system_prompt?: string;
+  tools?: string;
+  constraints?: string | null;
+  examples?: string | null;
+  icon?: string;
+}): SkillRow | undefined {
+  const sets: string[] = [];
+  const vals: any[] = [];
+  if (data.name !== undefined) { sets.push('name = ?'); vals.push(data.name); }
+  if (data.description !== undefined) { sets.push('description = ?'); vals.push(data.description); }
+  if (data.system_prompt !== undefined) { sets.push('system_prompt = ?'); vals.push(data.system_prompt); }
+  if (data.tools !== undefined) { sets.push('tools = ?'); vals.push(data.tools); }
+  if (data.constraints !== undefined) { sets.push('constraints = ?'); vals.push(data.constraints); }
+  if (data.examples !== undefined) { sets.push('examples = ?'); vals.push(data.examples); }
+  if (data.icon !== undefined) { sets.push('icon = ?'); vals.push(data.icon); }
+  if (sets.length === 0) return getSkillById(id);
+  sets.push("updated_at = ?"); vals.push(now());
+  vals.push(id);
+  getDb().prepare(`UPDATE skills SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+  return getSkillById(id);
+}
+
+export function deleteSkill(id: string): boolean {
+  const result = getDb().prepare('DELETE FROM skills WHERE id = ?').run(id);
+  return result.changes > 0;
 }
 
 export { getDb, generateId, now };

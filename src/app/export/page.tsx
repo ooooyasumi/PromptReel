@@ -12,7 +12,7 @@ import { VersionControlDialog } from '@/components/VersionControlDialog';
 import { SettingsDialog } from '@/components/SettingsDialog';
 import { useToast, ToastContainer } from '@/components/Toast';
 import { useAutoSave, SAVE_STATUS_TEXT, SAVE_STATUS_COLOR } from '@/hooks/use-auto-save';
-import { VideoScript, ChatMessage } from '@/types/video';
+import { VideoScript, ChatMessage, ensureSceneUuids } from '@/types/video';
 import { formatDuration } from '@/lib/format';
 import { HistoryRecord } from '@/types/history';
 import { Loader2, ArrowLeft, Download, Copy, FileText, MessageSquare, Send, Check, FileDown, Save, Home, Cloud, CloudOff } from 'lucide-react';
@@ -54,7 +54,8 @@ export default function ExportPage() {
     const savedChatMessages = sessionStorage.getItem('chatMessages');
 
     if (savedScript) {
-      setScript(JSON.parse(savedScript));
+      const parsed = JSON.parse(savedScript);
+      setScript(ensureSceneUuids(parsed));
       setLoading(false);
     } else {
       router.push('/generate-script');
