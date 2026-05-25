@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionById, updateSession, deleteSession } from '@/storage/database/client';
+import { getSessionById, updateSession, deleteSession, getRecentMessages } from '@/storage/database/client';
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
     const session = getSessionById(id);
     if (!session) return NextResponse.json({ success: false, error: 'Session 不存在' }, { status: 404 });
-    return NextResponse.json({ success: true, session });
+    const messages = getRecentMessages(id, 200);
+    return NextResponse.json({ success: true, session, messages });
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });
   }

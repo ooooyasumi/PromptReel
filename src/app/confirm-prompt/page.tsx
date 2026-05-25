@@ -88,8 +88,31 @@ export default function ConfirmPromptPage() {
     if (savedChatMessages) setChatMessages(JSON.parse(savedChatMessages));
     if (savedSessionId) {
       setSessionId(savedSessionId);
+      // 从 DB 恢复对话历史
+      loadMessagesFromDB(savedSessionId);
     }
   }, [router, setHistoryId]);
+
+  // 从 DB 加载历史消息恢复对话
+  const loadMessagesFromDB = async (sid: string) => {
+    try {
+      const res = await fetch(`/api/sessions/${sid}`);
+      const data = await res.json();
+      if (data.success && data.messages?.length) {
+        const loaded: ChatMsg[] = data.messages.map((m: any) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          thinking: m.thinking || undefined,
+          toolCalls: m.tool_calls ? JSON.parse(m.tool_calls) : undefined,
+          isStreaming: false,
+        }));
+        setMessages(loaded);
+      }
+    } catch (err) {
+      console.error('加载历史消息失败:', err);
+    }
+  };
 
   useEffect(() => {
     if (script) {
@@ -130,7 +153,9 @@ export default function ConfirmPromptPage() {
         sessionStorage.setItem('videoScript', JSON.stringify(parsed));
       }
     } catch {}
-    setShowSidebar(false); // close mobile sidebar on select
+    // 加载这个 session 的历史消息
+    loadMessagesFromDB(session.id);
+    setShowSidebar(false);
   };
 
   const updateSceneField = (sceneId: number, field: keyof Scene, value: any) => {
