@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Dialog,
   DialogContent,
@@ -10,12 +11,13 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Settings, ChevronRight } from 'lucide-react';
+import { Settings, ChevronRight, Shield } from 'lucide-react';
 import { VersionHistoryDialog } from './VersionHistoryDialog';
 
 export function SettingsDialog() {
   const [open, setOpen] = useState(false);
   const [versionDialogOpen, setVersionDialogOpen] = useState(false);
+  const router = useRouter();
 
   return (
     <>
@@ -32,7 +34,27 @@ export function SettingsDialog() {
               配置应用选项
             </DialogDescription>
           </DialogHeader>
-          <div className="py-4">
+          <div className="py-4 space-y-1">
+            {/* 后台管理 */}
+            <div className="flex items-center justify-between py-2 border-b">
+              <span className="text-sm font-medium flex items-center gap-2">
+                <Shield className="h-4 w-4 text-purple-500" />
+                API 管理
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 px-2"
+                onClick={() => {
+                  setOpen(false);
+                  router.push('/admin');
+                }}
+              >
+                进入后台
+                <ChevronRight className="h-4 w-4 ml-1" />
+              </Button>
+            </div>
+
             {/* 版本信息 */}
             <div className="flex items-center justify-between py-2 border-b">
               <span className="text-sm font-medium">版本</span>
@@ -49,8 +71,6 @@ export function SettingsDialog() {
                 <ChevronRight className="h-4 w-4 ml-1" />
               </Button>
             </div>
-
-            {/* 其他设置项可以在这里添加 */}
           </div>
         </DialogContent>
       </Dialog>

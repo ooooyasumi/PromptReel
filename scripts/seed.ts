@@ -178,9 +178,35 @@ function main() {
   // Verify
   const agentCount = (db.prepare('SELECT COUNT(*) as c FROM agents').get() as any).c;
   const historyCount = (db.prepare('SELECT COUNT(*) as c FROM script_history').get() as any).c;
+
+  // ---- Seed default API config ----
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS api_configs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      api_key TEXT NOT NULL,
+      base_url TEXT NOT NULL,
+      model TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  const apiCount = (db.prepare('SELECT COUNT(*) as c FROM api_configs').get() as any).c;
+  if (apiCount === 0) {
+    const id = require('crypto').randomUUID();
+    const ts = new Date().toISOString();
+    db.prepare('INSERT INTO api_configs (id, name, api_key, base_url, model, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)').run(
+      id, 'DeepSeek', process.env.DEEPSEEK_API_KEY || '', process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com', process.env.DEEPSEEK_MODEL || 'deepseek-v4-flash', ts, ts
+    );
+    console.log('Default API config seeded.');
+  }
+
   console.log(`\nDatabase summary:`);
   console.log(`  agents: ${agentCount} rows`);
   console.log(`  script_history: ${historyCount} rows`);
+  console.log(`  api_configs: ${apiCount > 0 ? apiCount : 1} rows`);
 
   db.close();
   console.log('Seed complete.');

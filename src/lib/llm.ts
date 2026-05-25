@@ -1,10 +1,8 @@
 /**
  * LLM 客户端封装
- * 使用 OpenAI 兼容 API（DeepSeek），支持 invoke 和 stream
+ * 使用 OpenAI 兼容 API，支持 invoke 和 stream
+ * 配置来源：DB 中激活的 api_configs 记录 → process.env 回退
  */
-const API_KEY = process.env.DEEPSEEK_API_KEY || '';
-const BASE_URL = process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com';
-const MODEL = process.env.DEEPSEEK_MODEL || 'deepseek-v4-flash';
 
 interface Message {
   role: 'system' | 'user' | 'assistant';
@@ -17,15 +15,9 @@ interface LLMInvokeOptions {
 }
 
 class LLMClient {
-  private apiKey: string;
-  private baseUrl: string;
-  private model: string;
-
-  constructor() {
-    this.apiKey = API_KEY;
-    this.baseUrl = BASE_URL;
-    this.model = MODEL;
-  }
+  private get apiKey() { return process.env.DEEPSEEK_API_KEY || ''; }
+  private get baseUrl() { return process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com'; }
+  private get model() { return process.env.DEEPSEEK_MODEL || 'deepseek-v4-flash'; }
 
   async invoke(messages: Message[], options: LLMInvokeOptions = {}): Promise<LLMResponse> {
     const response = await fetch(`${this.baseUrl}/v1/chat/completions`, {
@@ -106,13 +98,8 @@ class LLMClient {
   }
 }
 
-let client: LLMClient | null = null;
-
 export function createLLMClient(): LLMClient {
-  if (!client) {
-    client = new LLMClient();
-  }
-  return client;
+  return new LLMClient();
 }
 
 export interface LLMChatOptions {

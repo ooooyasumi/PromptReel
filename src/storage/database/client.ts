@@ -87,6 +87,17 @@ function initSchema(db: Database.Database): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS api_configs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      api_key TEXT NOT NULL,
+      base_url TEXT NOT NULL,
+      model TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 }
 
@@ -313,6 +324,86 @@ export function setVersionsInactive(ids: string[]): void {
 
 export function setVersionActive(id: string, active: boolean): void {
   getDb().prepare('UPDATE version_snapshots SET is_active = ? WHERE id = ?').run(active ? 1 : 0, id);
+}
+
+// ============================================================================
+// API Configs
+// ============================================================================
+
+export interface ApiConfigRow {
+  id: string;
+  name: string;
+  api_key: string;
+  base_url: string;
+  model: string;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export function getApiConfigs(): ApiConfigRow[] {
+  return getDb().prepare('SELECT * FROM api_configs ORDER BY created_at DESC').all() as ApiConfigRow[];
+}
+
+export function getActiveApiConfig(): ApiConfigRow | undefined {
+  return getDb().prepare('SELECT * FROM api_configs WHERE is_active = 1 LIMIT 1').get() as ApiConfigRow | undefined;
+}
+
+export function getApiConfigById(id: string): ApiConfigRow | undefined {
+  return getDb().prepare('SELECT * FROM api_configs WHERE id = ?').get(id) as ApiConfigRow | undefined;
+}
+
+export function createApiConfig(name: string, apiKey: string, baseUrl: string, model: string): ApiConfigRow {
+  const id = generateId();
+  const ts = now();
+  const existing = getDb().prepare('SELECT COUNT(*) as c FROM api_configs').get() as any;
+  const isFirst = existing.c === 0;
+  getDb().prepare('INSERT INTO api_configs (id, name, api_key, base_url, model, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, name, apiKey, baseUrl, model, isFirst ? 1 : 0, ts, ts);
+  if (isFirst) {
+    // 种子：如果是第一个配置，同时更新环境变量供 LLM 客户端使用
+    process.env.DEEPSEEK_API_KEY = apiKey;
+    process.env.DEEPSEEK_BASE_URL = baseUrl;
+    process.env.DEEPSEEK_MODEL = model;
+  }
+  return getApiConfigById(id)!;
+}
+
+export function updateApiConfig(id: string, data: { name?: string; api_key?: string; base_url?: string; model?: string }): ApiConfigRow | undefined {
+  const sets: string[] = [];
+  const vals: any[] = [];
+  if (data.name !== undefined) { sets.push('name = ?'); vals.push(data.name); }
+  if (data.api_key !== undefined) { sets.push('api_key = ?'); vals.push(data.api_key); }
+  if (data.base_url !== undefined) { sets.push('base_url = ?'); vals.push(data.base_url); }
+  if (data.model !== undefined) { sets.push('model = ?'); vals.push(data.model); }
+  if (sets.length === 0) return getApiConfigById(id);
+  sets.push("updated_at = ?"); vals.push(now());
+  vals.push(id);
+  getDb().prepare(`UPDATE api_configs SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+  return getApiConfigById(id);
+}
+
+export function deleteApiConfig(id: string): boolean {
+  const result = getDb().prepare('DELETE FROM api_configs WHERE id = ?').run(id);
+  return result.changes > 0;
+}
+
+export function setActiveApiConfig(id: string): void {
+  getDb().prepare('UPDATE api_configs SET is_active = 0').run();
+  getDb().prepare('UPDATE api_configs SET is_active = 1, updated_at = ? WHERE id = ?').run(now(), id);
+  // 同步更新环境变量
+  const config = getApiConfigById(id);
+  if (config) {
+    process.env.DEEPSEEK_API_KEY = config.api_key;
+    process.env.DEEPSEEK_BASE_URL = config.base_url;
+    process.env.DEEPSEEK_MODEL = config.model;
+  }
+}
+
+export function seedApiConfig(name: string, apiKey: string, baseUrl: string, model: string): void {
+  const existing = getDb().prepare('SELECT COUNT(*) as c FROM api_configs').get() as any;
+  if (existing.c === 0) {
+    createApiConfig(name, apiKey, baseUrl, model);
+  }
 }
 
 // ============================================================================
