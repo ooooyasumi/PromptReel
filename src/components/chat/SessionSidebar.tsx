@@ -8,6 +8,7 @@ interface SessionInfo {
   id: string;
   title: string;
   script: string;      // JSON
+  history_id: string | null;
   skill_id: string | null;
   created_at: string;
   updated_at: string;
@@ -18,17 +19,25 @@ interface SessionSidebarProps {
   onSelectSession: (session: SessionInfo) => void;
   onNewSession: () => void;
   onDeleteSession?: (sessionId: string) => void;
+  refreshKey?: number;
+  historyId?: string | null;
 }
 
-export function SessionSidebar({ activeSessionId, onSelectSession, onNewSession, onDeleteSession }: SessionSidebarProps) {
+export function SessionSidebar({ activeSessionId, onSelectSession, onNewSession, onDeleteSession, refreshKey, historyId }: SessionSidebarProps) {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
 
   const loadSessions = async () => {
+    if (!historyId) {
+      setSessions([]);
+      setLoading(false);
+      return;
+    }
     try {
-      const res = await fetch('/api/sessions');
+      const url = `/api/sessions?historyId=${encodeURIComponent(historyId)}`;
+      const res = await fetch(url);
       const data = await res.json();
       if (data.success) setSessions(data.sessions);
     } catch (err) {
@@ -38,7 +47,7 @@ export function SessionSidebar({ activeSessionId, onSelectSession, onNewSession,
     }
   };
 
-  useEffect(() => { loadSessions(); }, []);
+  useEffect(() => { loadSessions(); }, [historyId]);
 
   // Reload when activeSessionId changes (new session created)
   useEffect(() => {
@@ -48,12 +57,20 @@ export function SessionSidebar({ activeSessionId, onSelectSession, onNewSession,
     }
   }, [activeSessionId]);
 
+  // Reload when refreshKey changes (e.g. title auto-generated)
+  useEffect(() => {
+    if (refreshKey !== undefined && refreshKey > 0) {
+      loadSessions();
+    }
+  }, [refreshKey]);
+
   const handleNew = async () => {
+    if (!historyId) return;
     try {
       const res = await fetch('/api/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: '新对话' }),
+        body: JSON.stringify({ title: '新对话', historyId }),
       });
       const data = await res.json();
       if (data.success) {

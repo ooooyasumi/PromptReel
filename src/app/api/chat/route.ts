@@ -8,7 +8,7 @@ import { ScriptHarness, ScriptOperation } from '@/lib/script-harness';
 import { VideoScript, Scene, generateSceneUuid } from '@/types/video';
 import {
   getSessionById, updateSession, createSession,
-  getRecentMessages, createMessage,
+  getRecentMessages, createMessage, countMessages,
   getSkillById, getMemories, upsertMemory, searchMemories,
 } from '@/storage/database/client';
 import { PROMPT_CONFIG } from '@/config/prompt_config';
@@ -29,9 +29,8 @@ const CHAT_SYSTEM_PROMPT = `# 你是谁
 1. **必须回复**：无论什么情况，你必须给用户一个自然语言回复。哪怕什么都没做，也要告知用户"收到，有什么可以帮你？"之类的回应。**永远不要返回空白或纯空格。**
 2. **增量操作**：修改脚本时，只输出增量操作指令（modify/delete/add 等），绝不输出完整脚本 JSON。就像 git diff 一样——只提交变更。
 3. **主动服务**：用户描述想法时，主动帮他们创建脚本，不要等待明确的"生成"指令。
-4. **区分对话和操作**：你把操作指令放在 tool_calls 里（给系统），把对话放在 response 里（给用户）。用户只看到 response，看不到 tool_calls。
-5. **记忆管理**：当用户表达偏好或规则时，主动保存到记忆。回答偏好相关问题时先查记忆。
-6. **中文优先**：始终用中文与用户对话。
+4. **记忆管理**：当用户表达偏好或规则时，主动保存到记忆。回答偏好相关问题时先查记忆。
+5. **中文优先**：始终用中文与用户对话。
 
 # 你的能力
 
@@ -72,19 +71,22 @@ const CHAT_SYSTEM_PROMPT = `# 你是谁
 
 # 输出格式
 
-你必须返回 JSON。你不需要输出操作 JSON 的时候就只输出对话文本。**tool_calls 是给系统的指令，response 是给用户的对话。用户看不到 tool_calls。**
+**先输出给用户的自然语言回复**，然后再决定是否需要调用工具。
 
-如果需要操作脚本：
+如果**不需要**调用任何工具，直接输出回复文本即可。
+
+如果**需要**调用工具，在回复文本后附加工具调用块：
+
+<!--TOOLS-->
 \`\`\`json
-{"tool_calls":[{"name":"modify_scene","arguments":{"sceneUuid":"s_xxx","field":"dialogue","value":"新台词..."}}],"response":"已把第3个分镜的台词改得更活泼了！"}
+[{"name":"工具名","arguments":{...}}]
 \`\`\`
 
-如果不需要操作（问答/闲聊）：
-\`\`\`json
-{"tool_calls":[],"response":"第2个分镜主要讲的是..."}
-\`\`\`
-
-**重要：response 必须有实际内容，绝不能是空字符串或纯空格。**`;
+**重要**：
+- 回复文本在前，工具调用在后，工具调用放在最后
+- 回复文本和工具块之间用 <!--TOOLS--> 分隔
+- 工具调用是一个 JSON 数组，即使只有一个工具也是数组
+- 回复文本必须有实际内容，不能是空字符串`;
 
 // ============================================================================
 // Prompt Builders
@@ -190,10 +192,52 @@ function sendSSE(controller: ReadableStreamDefaultController<Uint8Array>, event:
 }
 
 // ============================================================================
-// Parse
+// Parse tool calls from content (new format with <!--TOOLS--> marker)
 // ============================================================================
 
-function parseToolCalls(content: string): { tool_calls: Array<{ name: string; arguments: Record<string, any> }>; response: string } | null {
+const TOOLS_MARKER = '<!--TOOLS-->';
+const TOOLS_MARKER_LEN = TOOLS_MARKER.length;
+
+function splitContentAndTools(content: string): { response: string; toolCalls: Array<{ name: string; arguments: Record<string, any> }> } | null {
+  const markerIndex = content.indexOf(TOOLS_MARKER);
+  if (markerIndex === -1) {
+    // No new-format marker — try old JSON format as fallback
+    const oldFormat = parseOldFormat(content);
+    if (oldFormat) return oldFormat;
+    // No tools at all — entire content is the response
+    const trimmed = content.trim();
+    if (!trimmed) return null;
+    return { response: trimmed, toolCalls: [] };
+  }
+
+  const response = content.substring(0, markerIndex).trim();
+  const toolsSection = content.substring(markerIndex + TOOLS_MARKER_LEN);
+
+  let toolCalls = parseToolJson(toolsSection);
+  if (!toolCalls) {
+    // Failed to parse tools — treat whole content as response (no tools)
+    return { response: content.trim(), toolCalls: [] };
+  }
+
+  if (!response || toolCalls.length === 0) return null;
+  return { response, toolCalls };
+}
+
+/** Parse tool JSON from the tools section (after <!--TOOLS-->) */
+function parseToolJson(toolsSection: string): Array<{ name: string; arguments: Record<string, any> }> | null {
+  try {
+    const jsonMatch = toolsSection.match(/```json\s*([\s\S]*?)\s*```/) ||
+                      toolsSection.match(/```\s*([\s\S]*?)\s*```/);
+    const jsonStr = jsonMatch ? jsonMatch[1] : toolsSection;
+    const parsed = JSON.parse(jsonStr.trim());
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Fallback: try to parse old JSON format {"tool_calls":[...],"response":"..."} */
+function parseOldFormat(content: string): { response: string; toolCalls: Array<{ name: string; arguments: Record<string, any> }> } | null {
   try {
     const jsonMatch = content.match(/```json\s*([\s\S]*?)\s*```/) ||
                       content.match(/```\s*([\s\S]*?)\s*```/) ||
@@ -203,7 +247,7 @@ function parseToolCalls(content: string): { tool_calls: Array<{ name: string; ar
       const parsed = JSON.parse(jsonMatch[1] || jsonMatch[0]);
       if (parsed.tool_calls !== undefined || parsed.response !== undefined) {
         return {
-          tool_calls: parsed.tool_calls || [],
+          toolCalls: parsed.tool_calls || [],
           response: (parsed.response || '').trim() || '收到，请告诉我你需要什么帮助？',
         };
       }
@@ -211,7 +255,7 @@ function parseToolCalls(content: string): { tool_calls: Array<{ name: string; ar
     if (content.trim().startsWith('{') && content.includes('"tool_calls"')) {
       const parsed = JSON.parse(content.trim());
       return {
-        tool_calls: parsed.tool_calls || [],
+        toolCalls: parsed.tool_calls || [],
         response: (parsed.response || '').trim() || '收到，请告诉我你需要什么帮助？',
       };
     }
@@ -224,11 +268,19 @@ function parseToolCalls(content: string): { tool_calls: Array<{ name: string; ar
 // ============================================================================
 
 export async function POST(req: NextRequest) {
+  const body = await req.json();
+
+  // Backward compatibility: old format used by /export page
+  // Old format: { messages, currentScript } — simple non-streaming Q&A
+  // New format: { sessionId, message, script } — SSE streaming with tool calling
+  if (body.messages && !body.message) {
+    return handleLegacyChat(body);
+  }
+
   const stream = new ReadableStream({
     async start(controller) {
       try {
-        const body = await req.json();
-        const { sessionId, skillId, message } = body;
+        const { sessionId, skillId, message, script: clientScript, historyId } = body;
 
         if (!message) {
           sendSSE(controller, 'error', { message: '消息不能为空' });
@@ -238,13 +290,20 @@ export async function POST(req: NextRequest) {
 
         // 1. Load/create session
         let session = sessionId ? getSessionById(sessionId) : null;
-        let script: VideoScript = { title: '', description: '', tags: [], theme: '', type: '短视频', category: '短视频', scenes: [], totalDuration: 0 };
+        let script: VideoScript;
 
-        if (session) {
-          try { script = JSON.parse(session.script); } catch {}
+        // Use client-provided script if available, otherwise parse from session or start empty
+        if (clientScript) {
+          script = clientScript;
+        } else if (session) {
+          try { script = JSON.parse(session.script); } catch { script = getEmptyScript(); }
         } else {
-          session = createSession(message.substring(0, 50));
-          sendSSE(controller, 'session_created', { sessionId: session.id, title: session.title });
+          script = getEmptyScript();
+        }
+
+        if (!session) {
+          session = createSession(message.substring(0, 50), undefined, undefined, historyId);
+          sendSSE(controller, 'session_created', { sessionId: session.id, title: session.title, historyId });
         }
 
         const harness = new ScriptHarness(script);
@@ -279,9 +338,7 @@ export async function POST(req: NextRequest) {
           const history = getRecentMessages(session.id, 40);
           for (const msg of history) {
             if (msg.role === 'user' || msg.role === 'assistant') {
-              let content = msg.content;
-              // For assistant messages, don't include tool_calls in the visible content
-              messages.push({ role: msg.role, content });
+              messages.push({ role: msg.role, content: msg.content });
             }
           }
         }
@@ -305,35 +362,75 @@ export async function POST(req: NextRequest) {
         for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration++) {
           sendSSE(controller, 'status', { message: iteration === 0 ? '思考中...' : '继续处理...' });
 
-          // Buffer full LLM response (don't stream raw to frontend)
           let streamedContent = '';
+          let toolsDetected = false;
+          let toolBuffer = '';
+          let pendingBuffer = ''; // Buffers potential partial marker at end of stream
+
+          // Stream LLM response in real-time
           for await (const event of llmClient.streamEvents(messages, { temperature: 0.3 })) {
             if (event.type === 'thinking') {
               allThinking += event.content;
               sendSSE(controller, 'thinking', { content: event.content });
             } else {
               streamedContent += event.content;
+
+              if (toolsDetected) {
+                toolBuffer += event.content;
+              } else {
+                pendingBuffer += event.content;
+
+                const markerIdx = pendingBuffer.indexOf(TOOLS_MARKER);
+                if (markerIdx !== -1) {
+                  // Marker found in buffer
+                  toolsDetected = true;
+                  // Send everything before the marker
+                  if (markerIdx > 0) {
+                    sendSSE(controller, 'content', { content: pendingBuffer.substring(0, markerIdx) });
+                  }
+                  toolBuffer = pendingBuffer.substring(markerIdx + TOOLS_MARKER_LEN);
+                  pendingBuffer = '';
+                } else {
+                  // No full marker yet — send safe content (excluding last N chars
+                  // that could be a partial marker like "<", "<!", "<!--", etc.)
+                  const safeLen = Math.max(0, pendingBuffer.length - TOOLS_MARKER_LEN);
+                  if (safeLen > 0) {
+                    sendSSE(controller, 'content', { content: pendingBuffer.substring(0, safeLen) });
+                    pendingBuffer = pendingBuffer.substring(safeLen);
+                  }
+                }
+              }
             }
           }
 
-          const parsed = parseToolCalls(streamedContent);
+          // Flush remaining pending buffer if no tools were detected
+          if (!toolsDetected && pendingBuffer) {
+            sendSSE(controller, 'content', { content: pendingBuffer });
+          }
 
-          if (!parsed || !parsed.tool_calls?.length) {
-            // No tool calls — stream the response text to frontend
+          // Parse the full response for tool calls
+          const parsed = splitContentAndTools(streamedContent);
+
+          if (!parsed || !parsed.toolCalls?.length) {
+            // No tool calls — we already streamed the content, or it's a simple text response
             const text = parsed?.response || streamedContent.trim();
-            const displayText = text || '收到，有什么可以帮助你的？';
-            // Simulate streaming
-            for (let i = 0; i < displayText.length; i += 6) {
-              sendSSE(controller, 'content', { content: displayText.slice(i, i + 6) });
+            finalResponse = text || '收到，有什么可以帮助你的？';
+            // If we detected tools marker but couldn't parse (bad format), send full text
+            if (toolsDetected && !parsed) {
+              sendSSE(controller, 'replace_content', { content: finalResponse });
+            } else if (!toolsDetected) {
+              // Content was already streamed in real-time, just send done
             }
-            finalResponse = displayText;
             break;
           }
+
+          // Tool calls detected — tell frontend to clear streamed JSON and show response text
+          sendSSE(controller, 'replace_content', { content: parsed.response });
 
           // Execute tool calls
           const toolResults: Array<{ name: string; success: boolean; summary: string }> = [];
 
-          for (const tc of parsed.tool_calls) {
+          for (const tc of parsed.toolCalls) {
             allToolCalls.push({ name: tc.name, arguments: tc.arguments });
             sendSSE(controller, 'tool_call', { toolName: tc.name, arguments: tc.arguments });
 
@@ -354,30 +451,26 @@ export async function POST(req: NextRequest) {
             }
           }
 
-          // Inject tool results
+          // Inject tool results for next iteration
           const toolResultContext = toolResults
             .map(tr => `${tr.name}: ${tr.success ? '成功' : '失败'} — ${tr.summary}`)
             .join('\n');
 
           messages.push({
             role: 'user',
-            content: `[系统消息 — 用户看不到这条]\n工具执行结果:\n${toolResultContext}\n\n请根据结果，用自然语言告诉用户你做了什么。只输出 response，不要再调用已成功的工具。`,
+            content: `[系统消息]\n工具执行结果:\n${toolResultContext}\n\n请根据结果，用自然语言告诉用户你做了什么。如果有更多工具需要调用，请在回复后附加 <!--TOOLS--> 块。`,
           });
 
-          // Update script context
+          // Update script context for next iteration
           messages[0].content = systemPrompt
             .replace('{script_context}', buildScriptContext(harness.getScript()))
             .replace('{memory_context}', memoryCtx);
 
-          // Stream response text to user
-          const responseText = parsed.response || '已处理完成。';
-          for (let i = 0; i < responseText.length; i += 6) {
-            sendSSE(controller, 'content', { content: responseText.slice(i, i + 6) });
-          }
-          finalResponse = responseText;
+          finalResponse = parsed.response;
         }
 
-        // 7. Save assistant message
+        // 7. Save assistant message & update title
+        let generatedTitle: string | undefined;
         if (session?.id) {
           assistantMessageId = createMessage({
             sessionId: session.id,
@@ -387,10 +480,24 @@ export async function POST(req: NextRequest) {
             toolCalls: allToolCalls.length ? JSON.stringify(allToolCalls) : undefined,
           }).id;
 
-          updateSession(session.id, {
-            script: JSON.stringify(harness.getScript()),
-            title: harness.getScript().title || session.title,
-          });
+          // Update title: prefer script title, otherwise auto-summarize on first exchange
+          const scriptTitle = harness.getScript().title;
+          if (scriptTitle) {
+            updateSession(session.id, { title: scriptTitle });
+            generatedTitle = scriptTitle;
+          } else {
+            const msgCount = countMessages(session.id);
+            if (msgCount <= 3) {
+              // Generate title synchronously on first exchange (fast LLM call, ~1s)
+              try {
+                generatedTitle = await generateSessionTitle(session.id, message, finalResponse);
+              } catch {
+                // Fall back to first 30 chars of user message
+                generatedTitle = message.substring(0, 30);
+                updateSession(session.id, { title: generatedTitle });
+              }
+            }
+          }
 
           // Async context compression
           const { compressSessionContext } = await import('@/lib/context-compressor');
@@ -403,6 +510,7 @@ export async function POST(req: NextRequest) {
           response: finalResponse,
           script: harness.getScript(),
           sessionId: session?.id,
+          title: generatedTitle,
         });
 
       } catch (error: any) {
@@ -421,6 +529,57 @@ export async function POST(req: NextRequest) {
       'Connection': 'keep-alive',
     },
   });
+}
+
+// ============================================================================
+// Legacy chat handler (for /export page — simple non-streaming Q&A)
+// ============================================================================
+
+async function handleLegacyChat(body: { messages: Array<{ role: string; content: string }>; currentScript?: VideoScript }) {
+  try {
+    const llmClient = createLLMClient();
+    const script = body.currentScript;
+
+    const systemPrompt = `你是 PromptReel AI 视频脚本助手。当前脚本：${script ? JSON.stringify(script) : '(无)'}。请用中文回复。`;
+
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      { role: 'system', content: systemPrompt },
+      ...body.messages.map(m => ({ role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant', content: m.content })),
+    ];
+
+    const result = await llmClient.invoke(messages);
+
+    return Response.json({ response: result.content });
+  } catch (error: any) {
+    return Response.json({ error: error.message || 'AI 请求失败' }, { status: 500 });
+  }
+}
+
+/**
+ * Auto-generate session title from first exchange (async, fire-and-forget)
+ */
+async function generateSessionTitle(sessionId: string, userMessage: string, aiResponse: string): Promise<string> {
+  const llmClient = createLLMClient();
+  const prompt = `根据以下对话，生成一个简洁的对话标题（不超过15个字，不要引号）：
+
+用户：${userMessage.substring(0, 200)}
+AI：${aiResponse.substring(0, 200)}
+
+标题：`;
+
+  const result = await llmClient.invoke([
+    { role: 'user', content: prompt },
+  ], { temperature: 0.3, max_tokens: 50 });
+
+  const title = result.content.trim().replace(/^["「《]|["」》]$/g, '').substring(0, 50);
+  if (title) {
+    updateSession(sessionId, { title });
+  }
+  return title || userMessage.substring(0, 30);
+}
+
+function getEmptyScript(): VideoScript {
+  return { title: '', description: '', tags: [], theme: '', type: '短视频', category: '短视频', scenes: [], totalDuration: 0 };
 }
 
 // ============================================================================

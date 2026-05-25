@@ -27,10 +27,12 @@ interface ToolCallEvent {
 
 interface ChatAreaProps {
   sessionId: string | null;
+  historyId?: string | null;
   skillId?: string;
   script: VideoScript | null;
   onScriptChange: (script: VideoScript) => void;
   onSessionCreated?: (sessionId: string) => void;
+  onTitleGenerated?: (title: string) => void;
   messages: ChatMessage[];
   onMessagesChange: (messages: ChatMessage[]) => void;
   isStreaming: boolean;
@@ -38,7 +40,7 @@ interface ChatAreaProps {
 }
 
 export function ChatArea({
-  sessionId, skillId, script, onScriptChange, onSessionCreated,
+  sessionId, historyId, skillId, script, onScriptChange, onSessionCreated, onTitleGenerated,
   messages, onMessagesChange, isStreaming, onStreamingChange,
 }: ChatAreaProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -57,7 +59,6 @@ export function ChatArea({
       abortRef.current = null;
     }
     onStreamingChange(false);
-    // Mark the last assistant message as no longer streaming
     const msgs = messagesRef.current;
     const lastAssistant = [...msgs].reverse().find(m => m.role === 'assistant' && m.isStreaming);
     if (lastAssistant) {
@@ -88,7 +89,13 @@ export function ChatArea({
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, skillId, message }),
+        body: JSON.stringify({
+          sessionId,
+          historyId,
+          skillId,
+          message,
+          script: script || undefined,
+        }),
         signal: aborter.signal,
       });
 
@@ -127,12 +134,19 @@ export function ChatArea({
 
             switch (currentEvent) {
               case 'status':
+                break;
               case 'thinking':
                 if (data.message) { currentThinking += data.message + '\n'; updateAssistant({ thinking: currentThinking }); }
                 if (data.content !== undefined) { currentThinking += data.content; updateAssistant({ thinking: currentThinking }); }
                 break;
               case 'content':
+                // Real-time streaming content from LLM
                 if (data.content !== undefined) { currentContent += data.content; updateAssistant({ content: currentContent }); }
+                break;
+              case 'replace_content':
+                // Backend detected tool calls — replace any streamed JSON with clean response text
+                currentContent = data.content || '';
+                updateAssistant({ content: currentContent });
                 break;
               case 'tool_call':
                 pendingToolCall = { toolName: data.toolName, arguments: data.arguments, isExecuting: true };
@@ -155,8 +169,12 @@ export function ChatArea({
                 }
                 break;
               case 'done':
-                updateAssistant({ content: data.response || currentContent, isStreaming: false });
+                updateAssistant({
+                  content: data.response || currentContent,
+                  isStreaming: false,
+                });
                 if (data.script) onScriptChange(data.script);
+                if (data.title && onTitleGenerated) onTitleGenerated(data.title);
                 break;
               case 'error':
                 updateAssistant({ content: `错误: ${data.message}`, isStreaming: false });
@@ -166,11 +184,15 @@ export function ChatArea({
         }
       }
 
+      // Ensure streaming is turned off when stream ends naturally
       updateAssistant({ isStreaming: false });
 
     } catch (error: any) {
       if (error.name === 'AbortError') {
-        // User manually stopped — keep partial content, don't overwrite
+        // User manually stopped — keep partial content
+        onMessagesChange(messagesRef.current.map(m =>
+          m.id === assistantId ? { ...m, isStreaming: false, content: m.content || '(已停止)' } : m
+        ));
       } else {
         onMessagesChange(messagesRef.current.map(m =>
           m.id === assistantId ? { ...m, content: `请求失败: ${error.message}`, isStreaming: false } : m
@@ -180,7 +202,7 @@ export function ChatArea({
       abortRef.current = null;
       onStreamingChange(false);
     }
-  }, [sessionId, skillId, isStreaming, onMessagesChange, onStreamingChange, onScriptChange]);
+  }, [sessionId, historyId, skillId, script, isStreaming, onMessagesChange, onStreamingChange, onScriptChange, onSessionCreated, onTitleGenerated]);
 
   const scenesForMention = script?.scenes?.map((s: Scene) => ({
     id: s.id, uuid: s.uuid, dialogue: s.dialogue || '',
@@ -219,7 +241,9 @@ export function ChatArea({
 
                   {msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0 && (
                     <div className="mb-2 space-y-1">
-                      {msg.toolCalls.map((tc, i) => <ToolCallCard key={i} {...tc} />)}
+                      {msg.toolCalls.map((tc, i) => (
+                        <ToolCallCard key={i} {...tc} scenes={scenesForMention} />
+                      ))}
                     </div>
                   )}
 

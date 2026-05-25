@@ -106,20 +106,23 @@ function initSchema(db: Database.Database): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    -- Sessions: 独立对话会话，每个 session 持有一个脚本状态
+    -- Sessions: 对话会话，归属于某个 project (script_history)
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
       script TEXT NOT NULL DEFAULT '{"scenes":[],"totalDuration":0}',
+      history_id TEXT,
       skill_id TEXT,
       summary TEXT,  -- 上下文压缩摘要
       summarized_message_ids TEXT DEFAULT '[]',  -- 已压缩的消息 ID 列表 JSON
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (history_id) REFERENCES script_history(id) ON DELETE CASCADE,
       FOREIGN KEY (skill_id) REFERENCES skills(id) ON DELETE SET NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sessions_history_id ON sessions(history_id);
 
     -- Messages: session 内的对话消息
     CREATE TABLE IF NOT EXISTS messages (
@@ -166,6 +169,14 @@ function initSchema(db: Database.Database): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+
+  // Migrate: add history_id column to sessions if not exists
+  try {
+    db.exec('ALTER TABLE sessions ADD COLUMN history_id TEXT REFERENCES script_history(id) ON DELETE CASCADE');
+  } catch { /* column already exists */ }
+  try {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_history_id ON sessions(history_id)');
+  } catch { /* index may already exist */ }
 
   // Migrate agents to skills if skills table is empty
   const skillCount = (db.prepare('SELECT COUNT(*) as c FROM skills').get() as any).c;
@@ -511,6 +522,7 @@ export interface SessionRow {
   id: string;
   title: string;
   script: string;
+  history_id: string | null;
   skill_id: string | null;
   summary: string | null;
   summarized_message_ids: string;
@@ -518,7 +530,10 @@ export interface SessionRow {
   updated_at: string;
 }
 
-export function getSessions(): SessionRow[] {
+export function getSessions(historyId?: string): SessionRow[] {
+  if (historyId) {
+    return getDb().prepare('SELECT * FROM sessions WHERE history_id = ? ORDER BY updated_at DESC').all(historyId) as SessionRow[];
+  }
   return getDb().prepare('SELECT * FROM sessions ORDER BY updated_at DESC').all() as SessionRow[];
 }
 
@@ -526,18 +541,19 @@ export function getSessionById(id: string): SessionRow | undefined {
   return getDb().prepare('SELECT * FROM sessions WHERE id = ?').get(id) as SessionRow | undefined;
 }
 
-export function createSession(title: string, script?: string, skillId?: string): SessionRow {
+export function createSession(title: string, script?: string, skillId?: string, historyId?: string): SessionRow {
   const id = generateId();
   const ts = now();
   getDb().prepare(
-    'INSERT INTO sessions (id, title, script, skill_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(id, title, script || '{"scenes":[],"totalDuration":0}', skillId || null, ts, ts);
+    'INSERT INTO sessions (id, title, script, history_id, skill_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(id, title, script || '{"scenes":[],"totalDuration":0}', historyId || null, skillId || null, ts, ts);
   return getSessionById(id)!;
 }
 
 export function updateSession(id: string, data: {
   title?: string;
   script?: string;
+  history_id?: string | null;
   skill_id?: string | null;
   summary?: string | null;
   summarized_message_ids?: string;
@@ -546,6 +562,7 @@ export function updateSession(id: string, data: {
   const vals: any[] = [];
   if (data.title !== undefined) { sets.push('title = ?'); vals.push(data.title); }
   if (data.script !== undefined) { sets.push('script = ?'); vals.push(data.script); }
+  if (data.history_id !== undefined) { sets.push('history_id = ?'); vals.push(data.history_id); }
   if (data.skill_id !== undefined) { sets.push('skill_id = ?'); vals.push(data.skill_id); }
   if (data.summary !== undefined) { sets.push('summary = ?'); vals.push(data.summary); }
   if (data.summarized_message_ids !== undefined) { sets.push('summarized_message_ids = ?'); vals.push(data.summarized_message_ids); }

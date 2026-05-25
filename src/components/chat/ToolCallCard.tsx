@@ -15,16 +15,82 @@ const TOOL_LABELS: Record<string, string> = {
   export_script: '导出脚本',
 };
 
+const FIELD_LABELS: Record<string, string> = {
+  dialogue: '台词',
+  promptZh: '提示词',
+  duration: '时长',
+  promptEn: '英文提示词',
+  visualDescription: '画面描述',
+};
+
+interface SceneInfo {
+  id: number;
+  uuid: string;
+}
+
 interface ToolCallCardProps {
   toolName: string;
-  args?: Record<string, any>;
+  arguments?: Record<string, any>;
   success?: boolean;
   summary?: string;
   isExecuting?: boolean;
+  scenes?: SceneInfo[];
 }
 
-export function ToolCallCard({ toolName, args, success, summary, isExecuting }: ToolCallCardProps) {
+function buildDescription(toolName: string, args: Record<string, any> | undefined, scenes: SceneInfo[]): string {
+  const sceneMap = new Map(scenes.map(s => [s.uuid, s.id]));
+
+  switch (toolName) {
+    case 'modify_scene': {
+      const sceneNum = args?.sceneUuid ? sceneMap.get(args.sceneUuid) : undefined;
+      const field = args?.field ? (FIELD_LABELS[args.field] || args.field) : '';
+      const sceneLabel = sceneNum ? `分镜${sceneNum}` : '分镜';
+      return `修改${sceneLabel}的${field}`;
+    }
+    case 'delete_scene': {
+      const sceneNum = args?.sceneUuid ? sceneMap.get(args.sceneUuid) : undefined;
+      return sceneNum ? `删除分镜${sceneNum}` : '删除分镜';
+    }
+    case 'add_scene': {
+      const afterNum = args?.afterUuid ? sceneMap.get(args.afterUuid) : undefined;
+      return afterNum ? `在分镜${afterNum}后新增分镜` : '新增分镜';
+    }
+    case 'merge_scenes': {
+      const fromNum = args?.fromUuid ? sceneMap.get(args.fromUuid) : undefined;
+      const toNum = args?.toUuid ? sceneMap.get(args.toUuid) : undefined;
+      if (fromNum && toNum) return `合并分镜${fromNum} → 分镜${toNum}`;
+      return '合并分镜';
+    }
+    case 'split_scene': {
+      const sceneNum = args?.sceneUuid ? sceneMap.get(args.sceneUuid) : undefined;
+      const count = args?.count || 2;
+      const sceneLabel = sceneNum ? `分镜${sceneNum}` : '分镜';
+      return `拆分${sceneLabel}为${count}个`;
+    }
+    case 'reorder_scenes': {
+      const fromNum = args?.fromUuid ? sceneMap.get(args.fromUuid) : undefined;
+      const toAfterNum = args?.toAfterUuid ? sceneMap.get(args.toAfterUuid) : undefined;
+      if (fromNum && toAfterNum !== undefined) return `调整分镜${fromNum}到分镜${toAfterNum}后`;
+      return '调整分镜顺序';
+    }
+    case 'generate_script': {
+      const theme = args?.theme || '';
+      return theme ? `根据「${theme}」生成脚本` : '生成脚本';
+    }
+    case 'save_memory': {
+      return args?.key ? `保存记忆：${args.key}` : '保存记忆';
+    }
+    case 'search_memory': {
+      return args?.query ? `搜索记忆：${args.query}` : '搜索记忆';
+    }
+    default:
+      return TOOL_LABELS[toolName] || toolName;
+  }
+}
+
+export function ToolCallCard({ toolName, arguments: args, success, summary, isExecuting, scenes = [] }: ToolCallCardProps) {
   const label = TOOL_LABELS[toolName] || toolName;
+  const description = buildDescription(toolName, args, scenes);
 
   return (
     <div className={`my-2 rounded-lg border text-sm ${
@@ -46,9 +112,9 @@ export function ToolCallCard({ toolName, args, success, summary, isExecuting }: 
         <span className="font-medium text-gray-700 dark:text-gray-300">{label}</span>
         {isExecuting && <span className="text-xs text-blue-500">执行中...</span>}
       </div>
-      {summary && (
+      {(summary || description) && (
         <div className="px-3 pb-2 text-xs text-gray-500 dark:text-gray-400 border-t border-inherit pt-1.5 mt-0">
-          {summary}
+          {summary || description}
         </div>
       )}
     </div>

@@ -46,6 +46,7 @@ export default function ConfirmPromptPage() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [showScriptPanel, setShowScriptPanel] = useState(true);
   const [showSidebar, setShowSidebar] = useState(false); // mobile overlay
+  const [sidebarRefreshKey, setSidebarRefreshKey] = useState(0);
 
   // Resizable panel: default 50% of available width
   const [scriptPanelWidth, setScriptPanelWidth] = useState(() => {
@@ -140,24 +141,18 @@ export default function ConfirmPromptPage() {
     sessionStorage.setItem('videoScript', JSON.stringify(record.script));
     sessionStorage.setItem('currentHistoryId', record.id);
     setChatMessages(record.chatMessages || []);
+    // 切换项目时清空当前 session 和消息，新项目有自己的对话列表
+    setSessionId(null);
+    sessionStorage.removeItem('currentSessionId');
+    setMessages([]);
+    setSidebarRefreshKey(k => k + 1);
     successToast(`已加载项目：${record.title}`);
   };
 
   const handleSelectSession = async (session: any) => {
-    // 设置新 session
+    // 切换 session 只改变对话内容，不改变脚本（脚本是 project 级别共享的）
     setSessionId(session.id);
     sessionStorage.setItem('currentSessionId', session.id);
-    // 解析并设置脚本（即使是空的也设置）
-    try {
-      const parsed = JSON.parse(session.script);
-      const scriptWithUuids = ensureSceneUuids(parsed);
-      setScript(scriptWithUuids);
-      sessionStorage.setItem('videoScript', JSON.stringify(scriptWithUuids));
-    } catch {
-      // 解析失败则设空脚本
-      const empty = ensureSceneUuids({ title: '', description: '', tags: [], theme: '', type: '短视频', category: '短视频', scenes: [], totalDuration: 0 });
-      setScript(empty);
-    }
     // 清空旧消息并加载新 session 的消息
     setMessages([]);
     loadMessagesFromDB(session.id);
@@ -348,6 +343,8 @@ export default function ConfirmPromptPage() {
             onSelectSession={handleSelectSession}
             onNewSession={() => {}}
             onDeleteSession={handleDeleteSession}
+            refreshKey={sidebarRefreshKey}
+            historyId={historyId}
           />
         </div>
 
@@ -355,12 +352,14 @@ export default function ConfirmPromptPage() {
         <div className="flex-1 flex flex-col min-w-0">
           <ChatArea
             sessionId={sessionId}
+            historyId={historyId}
             script={script}
             onScriptChange={handleScriptChange}
             onSessionCreated={(newSid) => {
               setSessionId(newSid);
               sessionStorage.setItem('currentSessionId', newSid);
             }}
+            onTitleGenerated={() => setSidebarRefreshKey(k => k + 1)}
             messages={messages}
             onMessagesChange={setMessages}
             isStreaming={isStreaming}
