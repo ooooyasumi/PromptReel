@@ -41,7 +41,7 @@ class LLMClient {
   private get model() { return loadConfig().model; }
 
   async invoke(messages: Message[], options: LLMInvokeOptions = {}): Promise<LLMResponse> {
-    const response = await fetch(`${this.baseUrl}/v1/chat/completions`, {
+    const response = await fetch(`${this.baseUrl}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -66,7 +66,7 @@ class LLMClient {
   }
 
   async *stream(messages: Message[], options: LLMInvokeOptions = {}): AsyncGenerator<string> {
-    const response = await fetch(`${this.baseUrl}/v1/chat/completions`, {
+    const response = await fetch(`${this.baseUrl}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

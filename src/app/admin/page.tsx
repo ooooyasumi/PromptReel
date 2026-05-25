@@ -222,8 +222,8 @@ export default function AdminPage() {
                 </div>
               </div>
               <div className="space-y-2">
-                <Label>Base URL</Label>
-                <Input value={formUrl} onChange={(e) => setFormUrl(e.target.value)} placeholder="如：https://api.deepseek.com" />
+                <Label>API 地址（完整端点）</Label>
+                <Input value={formUrl} onChange={(e) => setFormUrl(e.target.value)} placeholder="https://api.deepseek.com/v1/chat/completions" />
               </div>
               <div className="space-y-2">
                 <Label>API Key</Label>

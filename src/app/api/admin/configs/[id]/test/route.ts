@@ -13,7 +13,7 @@ export async function POST(
     }
 
     const startTime = Date.now();
-    const response = await fetch(`${config.base_url}/v1/chat/completions`, {
+    const response = await fetch(`${config.base_url}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
