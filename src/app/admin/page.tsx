@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
-import { Loader2, Plus, Trash2, Edit2, Check, X, Shield, Key, Globe, Cpu, Star } from 'lucide-react';
+import { Loader2, Plus, Trash2, Edit2, Check, X, Shield, Key, Globe, Cpu, Star, Play, CircleCheck, CircleX } from 'lucide-react';
 
 interface ApiConfig {
   id: string;
@@ -26,6 +26,8 @@ export default function AdminPage() {
   const [authError, setAuthError] = useState('');
   const [configs, setConfigs] = useState<ApiConfig[]>([]);
   const [loading, setLoading] = useState(false);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, { success: boolean; latency: number; reply?: string; error?: string }>>({});
 
   // 新增/编辑表单
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -136,6 +138,20 @@ export default function AdminPage() {
       console.error('切换失败', e);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleTest = async (id: string) => {
+    setTestingId(id);
+    setTestResults((prev) => ({ ...prev, [id]: undefined as any }));
+    try {
+      const res = await fetch(`/api/admin/configs/${id}/test`, { method: 'POST' });
+      const result = await res.json();
+      setTestResults((prev) => ({ ...prev, [id]: result }));
+    } catch (e: any) {
+      setTestResults((prev) => ({ ...prev, [id]: { success: false, latency: 0, error: e.message } }));
+    } finally {
+      setTestingId(null);
     }
   };
 
@@ -264,8 +280,39 @@ export default function AdminPage() {
                         <span className="font-mono text-xs">{c.api_key.slice(0, 8)}...{c.api_key.slice(-4)}</span>
                       </div>
                     </div>
+                    {/* 测试结果 */}
+                    {testResults[c.id] && (
+                      <div className={`mt-2 text-xs rounded px-3 py-1.5 ${
+                        testResults[c.id].success
+                          ? 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400'
+                          : 'bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400'
+                      }`}>
+                        {testResults[c.id].success ? (
+                          <span>连接成功 · {testResults[c.id].latency}ms · 回复: {testResults[c.id].reply}</span>
+                        ) : (
+                          <span>连接失败 · {testResults[c.id].error}</span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 ml-4">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleTest(c.id)}
+                      disabled={testingId === c.id}
+                    >
+                      {testingId === c.id ? (
+                        <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                      ) : testResults[c.id]?.success ? (
+                        <CircleCheck className="mr-1 h-3.5 w-3.5 text-green-500" />
+                      ) : testResults[c.id] && !testResults[c.id].success ? (
+                        <CircleX className="mr-1 h-3.5 w-3.5 text-red-500" />
+                      ) : (
+                        <Play className="mr-1 h-3.5 w-3.5" />
+                      )}
+                      测试
+                    </Button>
                     {c.is_active !== 1 && (
                       <Button variant="outline" size="sm" onClick={() => handleActivate(c.id)} disabled={loading}>
                         <Star className="mr-1 h-3.5 w-3.5" /> 切换
