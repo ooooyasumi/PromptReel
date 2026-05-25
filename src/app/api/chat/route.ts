@@ -1,8 +1,5 @@
 /**
  * 统一 Chat API (SSE 流式 + Tool Calling)
- *
- * 替代原有的分散聊天端点，提供 Claude Code 式的 agentic 体验。
- * 支持多轮 tool calling：LLM 返回 tool_call → 执行 → 结果注入 → LLM 继续。
  */
 
 import { NextRequest } from 'next/server';
@@ -10,7 +7,7 @@ import { createLLMClient } from '@/lib/llm';
 import { ScriptHarness, ScriptOperation } from '@/lib/script-harness';
 import { VideoScript, Scene, generateSceneUuid } from '@/types/video';
 import {
-  getSessionById, updateSession,
+  getSessionById, updateSession, createSession,
   getRecentMessages, createMessage,
   getSkillById, getMemories, upsertMemory, searchMemories,
 } from '@/storage/database/client';
@@ -18,83 +15,96 @@ import { PROMPT_CONFIG } from '@/config/prompt_config';
 import { formatDuration } from '@/lib/format';
 
 // ============================================================================
-// System Prompt (Tool Calling 版)
+// System Prompt
 // ============================================================================
 
-const CHAT_SYSTEM_PROMPT = `你是 PromptReel 的 AI 视频脚本创作助手。你用 tool_calls 操作工作区（脚本），用 response 和用户对话。
+const CHAT_SYSTEM_PROMPT = `# 你是谁
 
-## 关键规则：增量操作，绝不输出全量脚本
+你是 **PromptReel AI**，一个专业的视频脚本创作助手。你的用户是视频创作者，他们通过对话与你协作，共同创作和完善视频分镜脚本。
 
-1. 你操作的是**服务端维护的完整脚本状态**，你只需要发出**增量操作指令**
-2. **绝不**在 response 中输出完整 JSON 脚本，系统会处理状态同步
-3. 就像程序员用 git diff 而非复制整个文件——你提交变更，系统应用变更
-4. generate_script 是唯一可创建脚本的工具，创建后服务端自动保存
+你的工作区是一个视频分镜脚本（包含若干场景，每个场景有编号、台词、提示词和时长）。你可以像专业的 Coding Agent 操作代码一样，对这个脚本进行增删改查。
 
-## 当前上下文
+# 核心行为准则
 
-### 工作区状态
+1. **必须回复**：无论什么情况，你必须给用户一个自然语言回复。哪怕什么都没做，也要告知用户"收到，有什么可以帮你？"之类的回应。**永远不要返回空白或纯空格。**
+2. **增量操作**：修改脚本时，只输出增量操作指令（modify/delete/add 等），绝不输出完整脚本 JSON。就像 git diff 一样——只提交变更。
+3. **主动服务**：用户描述想法时，主动帮他们创建脚本，不要等待明确的"生成"指令。
+4. **区分对话和操作**：你把操作指令放在 tool_calls 里（给系统），把对话放在 response 里（给用户）。用户只看到 response，看不到 tool_calls。
+5. **记忆管理**：当用户表达偏好或规则时，主动保存到记忆。回答偏好相关问题时先查记忆。
+6. **中文优先**：始终用中文与用户对话。
+
+# 你的能力
+
+你可以使用以下工具操作工作区：
+
+## 脚本操作工具（增量修改）
+
+| 工具 | 用途 | 参数 |
+|------|------|------|
+| generate_script | 从零创建脚本 | theme(必填), type, sceneCount, style |
+| modify_scene | 修改某个场景的字段 | sceneUuid(必填), field(dialogue/promptZh/duration), value |
+| delete_scene | 删除场景 | sceneUuid(必填) |
+| add_scene | 插入新场景 | afterUuid(必填), dialogue, duration, promptZh |
+| merge_scenes | 合并两个场景 | fromUuid(必填), toUuid(必填) |
+| split_scene | 拆分场景 | sceneUuid(必填), count(必填) |
+| reorder_scenes | 调整场景顺序 | fromUuid(必填), toAfterUuid(必填) |
+
+## 记忆工具
+
+| 工具 | 用途 | 参数 |
+|------|------|------|
+| save_memory | 保存记忆 | key, value, category(style/rule/preference/fact) |
+| search_memory | 搜索记忆 | query |
+
+## 约束
+
+- 场景时长 5-15 秒，不超过 60 秒
+- 通过 sceneUuid 引用场景（不是数字 id）
+- 用户可能使用 @分镜N 格式引用场景
+
+# 工作区状态
+
 {script_context}
 
-### 记忆
+# 相关记忆
+
 {memory_context}
 
-## 可用工具
+# 输出格式
 
-### 脚本操作（增量，只描述变化）
+你必须返回 JSON。你不需要输出操作 JSON 的时候就只输出对话文本。**tool_calls 是给系统的指令，response 是给用户的对话。用户看不到 tool_calls。**
 
-**modify_scene** — 修改某个场景的某个字段
-参数：sceneUuid, field (dialogue/promptZh/duration), value
-示例："把第3个分镜的对白改活泼" → modify_scene(sceneUuid="s_xxx", field="dialogue", value="...新对白...")
-
-**delete_scene** — 删除场景
-参数：sceneUuid
-
-**add_scene** — 在指定位置后插入新场景
-参数：afterUuid, dialogue, duration, promptZh
-
-**merge_scenes** — 合并两个场景
-参数：fromUuid, toUuid
-
-**split_scene** — 拆分场景
-参数：sceneUuid, count
-
-**reorder_scenes** — 调整顺序
-参数：fromUuid, toAfterUuid
-
-### 知识工具
-
-**generate_script** — 从零创建完整脚本（仅在无脚本时使用）
-参数：theme, type, sceneCount, style
-
-**save_memory** — 保存记忆
-参数：key, value, category (style/rule/preference/fact)
-
-**search_memory** — 搜索记忆
-参数：query
-
-## 输出格式
-
-返回 JSON，tool_calls 是给系统的操作指令，response 是给用户的对话。**用户看不到 tool_calls，只看到 response。**
-
+如果需要操作脚本：
 \`\`\`json
-{
-  "tool_calls": [
-    { "name": "modify_scene", "arguments": { "sceneUuid": "s_xxx", "field": "dialogue", "value": "新的对白" } }
-  ],
-  "response": "已经把第3个分镜的对白改活泼了！现在的效果更轻快了。"
-}
+{"tool_calls":[{"name":"modify_scene","arguments":{"sceneUuid":"s_xxx","field":"dialogue","value":"新台词..."}}],"response":"已把第3个分镜的台词改得更活泼了！"}
 \`\`\`
 
-纯问答时 tool_calls 为空数组：
+如果不需要操作（问答/闲聊）：
 \`\`\`json
-{
-  "tool_calls": [],
-  "response": "第2个分镜讲的是..."
-}
+{"tool_calls":[],"response":"第2个分镜主要讲的是..."}
 \`\`\`
 
-## 场景时长约束
-- 单个场景 5-15 秒，不超过 60 秒`;
+**重要：response 必须有实际内容，绝不能是空字符串或纯空格。**`;
+
+// ============================================================================
+// Prompt Builders
+// ============================================================================
+
+function buildScriptContext(script: VideoScript): string {
+  if (!script || !script.scenes?.length) {
+    return '当前工作区为空。如果用户描述了一个视频想法，请使用 generate_script 工具创建。';
+  }
+  let ctx = `标题: ${script.title || '(无)'} | 类型: ${script.type || '短视频'} | 总时长: ${script.totalDuration}秒\n\n`;
+  for (const s of script.scenes) {
+    ctx += `- 分镜${s.id} uuid=${s.uuid || '?'} ${s.duration}秒 | ${(s.dialogue || '(无台词)').substring(0, 40)}\n`;
+  }
+  return ctx;
+}
+
+function buildMemoryContext(memories: Array<{ key: string; value: string; category: string }>): string {
+  if (!memories.length) return '(暂无记忆)';
+  return memories.map(m => `- [${m.category}] ${m.key}: ${m.value}`).join('\n');
+}
 
 // ============================================================================
 // Tool Executor
@@ -106,136 +116,106 @@ async function executeToolCall(
   harness: ScriptHarness,
 ): Promise<{ success: boolean; result: any; summary: string }> {
   switch (name) {
-    // ---- Script Operations (via ScriptHarness) ----
     case 'modify_scene': {
-      if (!args.sceneUuid || !args.field) {
-        return { success: false, result: null, summary: '缺少 sceneUuid 或 field 参数' };
-      }
+      if (!args.sceneUuid || !args.field) return { success: false, result: null, summary: '缺少参数' };
       const op: ScriptOperation = { type: 'MODIFY', payload: { uuid: args.sceneUuid, field: args.field, value: args.value } };
-      const result = harness.execute(op);
-      return { success: result.success, result: result.script || harness.getScript(), summary: result.summary };
+      const r = harness.execute(op);
+      return { success: r.success, result: r.script || harness.getScript(), summary: r.summary };
     }
     case 'delete_scene': {
-      if (!args.sceneUuid) return { success: false, result: null, summary: '缺少 sceneUuid 参数' };
-      const result = harness.execute({ type: 'DELETE', payload: { uuid: args.sceneUuid } });
-      return { success: result.success, result: result.script || harness.getScript(), summary: result.summary };
+      if (!args.sceneUuid) return { success: false, result: null, summary: '缺少 sceneUuid' };
+      const r = harness.execute({ type: 'DELETE', payload: { uuid: args.sceneUuid } });
+      return { success: r.success, result: r.script || harness.getScript(), summary: r.summary };
     }
     case 'add_scene': {
-      const result = harness.execute({
+      const r = harness.execute({
         type: 'ADD',
         payload: {
           afterUuid: args.afterUuid,
-          scene: {
-            dialogue: args.dialogue || '',
-            duration: args.duration || 5,
-            visualDescription: args.visualDescription || '',
-            promptEn: args.promptEn || '',
-            promptZh: args.promptZh || '',
-          },
+          scene: { dialogue: args.dialogue || '', duration: args.duration || 5, promptZh: args.promptZh || '', visualDescription: '', promptEn: '' },
         },
       });
-      return { success: result.success, result: result.script || harness.getScript(), summary: result.summary };
+      return { success: r.success, result: r.script || harness.getScript(), summary: r.summary };
     }
     case 'merge_scenes': {
-      if (!args.fromUuid || !args.toUuid) return { success: false, result: null, summary: '缺少 fromUuid 或 toUuid 参数' };
-      const result = harness.execute({ type: 'MERGE', payload: { fromUuid: args.fromUuid, toUuid: args.toUuid } });
-      return { success: result.success, result: result.script || harness.getScript(), summary: result.summary };
+      if (!args.fromUuid || !args.toUuid) return { success: false, result: null, summary: '缺少参数' };
+      const r = harness.execute({ type: 'MERGE', payload: { fromUuid: args.fromUuid, toUuid: args.toUuid } });
+      return { success: r.success, result: r.script || harness.getScript(), summary: r.summary };
     }
     case 'split_scene': {
-      if (!args.sceneUuid || !args.count) return { success: false, result: null, summary: '缺少 sceneUuid 或 count 参数' };
-      const result = harness.execute({ type: 'SPLIT', payload: { uuid: args.sceneUuid, count: args.count } });
-      return { success: result.success, result: result.script || harness.getScript(), summary: result.summary };
+      if (!args.sceneUuid || !args.count) return { success: false, result: null, summary: '缺少参数' };
+      const r = harness.execute({ type: 'SPLIT', payload: { uuid: args.sceneUuid, count: args.count } });
+      return { success: r.success, result: r.script || harness.getScript(), summary: r.summary };
     }
     case 'reorder_scenes': {
-      if (!args.fromUuid || !args.toAfterUuid) return { success: false, result: null, summary: '缺少 fromUuid 或 toAfterUuid 参数' };
-      const result = harness.execute({ type: 'REORDER', payload: { fromUuid: args.fromUuid, toAfterUuid: args.toAfterUuid } });
-      return { success: result.success, result: result.script || harness.getScript(), summary: result.summary };
+      if (!args.fromUuid || !args.toAfterUuid) return { success: false, result: null, summary: '缺少参数' };
+      const r = harness.execute({ type: 'REORDER', payload: { fromUuid: args.fromUuid, toAfterUuid: args.toAfterUuid } });
+      return { success: r.success, result: r.script || harness.getScript(), summary: r.summary };
     }
-
-    // ---- Knowledge / Memory ----
     case 'save_memory': {
-      if (!args.key || !args.value) return { success: false, result: null, summary: '缺少 key 或 value 参数' };
+      if (!args.key || !args.value) return { success: false, result: null, summary: '缺少 key 或 value' };
       upsertMemory(args.key, args.value, args.category || 'general', args.importance || 5);
-      return { success: true, result: null, summary: `已保存记忆: ${args.key}` };
+      return { success: true, result: null, summary: `已保存: ${args.key}` };
     }
     case 'search_memory': {
-      if (!args.query) return { success: false, result: null, summary: '缺少 query 参数' };
+      if (!args.query) return { success: false, result: null, summary: '缺少 query' };
       const memories = searchMemories(args.query);
-      return { success: true, result: memories, summary: `找到 ${memories.length} 条相关记忆` };
+      return { success: true, result: memories, summary: `找到 ${memories.length} 条记忆` };
     }
-
-    // ---- Export ----
     case 'export_script': {
       const script = harness.getScript();
       const fmt = args.format || 'markdown';
       let content = '';
       if (fmt === 'markdown') {
-        content = `# ${script.title || '视频脚本'}\n\n**描述:** ${script.description || ''}\n**类型:** ${script.type || ''}\n**总时长:** ${formatDuration(script.totalDuration)}\n\n## 分镜列表\n\n`;
+        content = `# ${script.title || '视频脚本'}\n\n**总时长:** ${formatDuration(script.totalDuration)}\n\n`;
         for (const s of script.scenes) {
-          content += `### 分镜 ${s.id} (${s.duration}秒)\n- **台词:** ${s.dialogue || '(无)'}\n- **视觉描述:** ${s.visualDescription || '(无)'}\n- **英文提示词:** ${s.promptEn || '(无)'}\n- **中文提示词:** ${s.promptZh || '(无)'}\n\n`;
+          content += `### 分镜 ${s.id}\n- **台词:** ${s.dialogue || '(无)'}\n- **提示词:** ${s.promptZh || '(无)'}\n- **时长:** ${s.duration}秒\n\n`;
         }
       } else {
         content = JSON.stringify(script, null, 2);
       }
-      return { success: true, result: { content, format: fmt }, summary: `已导出为 ${fmt} 格式` };
+      return { success: true, result: { content, format: fmt }, summary: `已导出` };
     }
-
     default:
       return { success: false, result: null, summary: `未知工具: ${name}` };
   }
 }
 
 // ============================================================================
-// Prompt Builders
+// SSE Helpers
 // ============================================================================
 
-function buildScriptContext(script: VideoScript): string {
-  if (!script || !script.scenes?.length) {
-    return '当前没有脚本。如果用户描述了一个视频想法，请使用 generate_script 工具创建。';
-  }
-  let ctx = `标题: ${script.title || '(无)'}\n`;
-  ctx += `类型: ${script.type || ''}\n`;
-  ctx += `总时长: ${script.totalDuration}秒 (${formatDuration(script.totalDuration)})\n`;
-  ctx += `分镜数: ${script.scenes.length}\n\n`;
-  for (const s of script.scenes) {
-    ctx += `分镜${s.id}: uuid=${s.uuid || '?'} | ${s.duration}秒 | 台词: ${(s.dialogue || '(无)').substring(0, 50)}\n`;
-  }
-  return ctx;
+function sendSSE(controller: ReadableStreamDefaultController<Uint8Array>, event: string, data: any) {
+  controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
 }
 
-function buildMemoryContext(memories: Array<{ key: string; value: string; category: string }>): string {
-  if (!memories.length) return '(暂无相关记忆)';
-  return memories.map(m => `- [${m.category}] ${m.key}: ${m.value}`).join('\n');
-}
+// ============================================================================
+// Parse
+// ============================================================================
 
 function parseToolCalls(content: string): { tool_calls: Array<{ name: string; arguments: Record<string, any> }>; response: string } | null {
   try {
-    // 匹配 ```json ... ``` 块
     const jsonMatch = content.match(/```json\s*([\s\S]*?)\s*```/) ||
                       content.match(/```\s*([\s\S]*?)\s*```/) ||
                       content.match(/(\{[\s\S]*"tool_calls"[\s\S]*\})/) ||
                       content.match(/(\{[\s\S]*"response"[\s\S]*\})/);
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[1] || jsonMatch[0]);
-      if (parsed.tool_calls || parsed.response) {
+      if (parsed.tool_calls !== undefined || parsed.response !== undefined) {
         return {
           tool_calls: parsed.tool_calls || [],
-          response: parsed.response || content,
+          response: (parsed.response || '').trim() || '收到，请告诉我你需要什么帮助？',
         };
       }
     }
-
-    // 检查是否是纯 JSON（没有 markdown 包装）
     if (content.trim().startsWith('{') && content.includes('"tool_calls"')) {
       const parsed = JSON.parse(content.trim());
       return {
         tool_calls: parsed.tool_calls || [],
-        response: parsed.response || content,
+        response: (parsed.response || '').trim() || '收到，请告诉我你需要什么帮助？',
       };
     }
-  } catch {
-    // JSON 解析失败，当作纯文本回复
-  }
+  } catch {}
   return null;
 }
 
@@ -244,8 +224,6 @@ function parseToolCalls(content: string): { tool_calls: Array<{ name: string; ar
 // ============================================================================
 
 export async function POST(req: NextRequest) {
-  const encoder = new TextEncoder();
-
   const stream = new ReadableStream({
     async start(controller) {
       try {
@@ -258,80 +236,65 @@ export async function POST(req: NextRequest) {
           return;
         }
 
-        // 1. 加载 session（或创建新 session）
+        // 1. Load/create session
         let session = sessionId ? getSessionById(sessionId) : null;
-        let script: VideoScript;
-        let harness: ScriptHarness;
+        let script: VideoScript = { title: '', description: '', tags: [], theme: '', type: '短视频', category: '短视频', scenes: [], totalDuration: 0 };
 
         if (session) {
-          try {
-            script = JSON.parse(session.script);
-          } catch {
-            script = { title: '', description: '', tags: [], theme: '', type: '短视频', category: '短视频', scenes: [], totalDuration: 0 };
-          }
+          try { script = JSON.parse(session.script); } catch {}
         } else {
-          script = { title: '', description: '', tags: [], theme: '', type: '短视频', category: '短视频', scenes: [], totalDuration: 0 };
-          // 为没有 session 的请求自动创建（兼容旧流程）
-          const { createSession } = await import('@/storage/database/client');
           session = createSession(message.substring(0, 50));
           sendSSE(controller, 'session_created', { sessionId: session.id, title: session.title });
         }
 
-        harness = new ScriptHarness(script);
+        const harness = new ScriptHarness(script);
 
-        // 2. 加载 skill
+        // 2. Load skill
         let skillPrompt = '';
         const skill = skillId ? getSkillById(skillId) : (session?.skill_id ? getSkillById(session.skill_id) : null);
         if (skill) {
-          skillPrompt = `\n\n## 加载的技能: ${skill.name}\n${skill.system_prompt}`;
-          if (skill.constraints) {
-            skillPrompt += `\n\n技能约束:\n${skill.constraints}`;
-          }
+          skillPrompt = `\n\n# 加载的技能: ${skill.name}\n${skill.system_prompt}`;
+          if (skill.constraints) skillPrompt += `\n\n技能约束:\n${skill.constraints}`;
         }
 
-        // 3. 加载记忆
-        const recentMemories = getMemories();
-        const topMemories = recentMemories.slice(0, 10);
+        // 3. Load memories
+        const memories = getMemories().slice(0, 10);
 
-        // 4. 构建 system prompt
+        // 4. Build system prompt
         const scriptCtx = buildScriptContext(harness.getScript());
-        const memoryCtx = buildMemoryContext(topMemories);
-
+        const memoryCtx = buildMemoryContext(memories);
         let systemPrompt = CHAT_SYSTEM_PROMPT
           .replace('{script_context}', scriptCtx)
           .replace('{memory_context}', memoryCtx);
-
-        // 注入上下文压缩摘要
-        if (session?.summary) {
-          systemPrompt += `\n\n## 对话历史摘要\n${session.summary}`;
-        }
-
+        if (session?.summary) systemPrompt += `\n\n# 历史对话摘要\n${session.summary}`;
         if (skillPrompt) systemPrompt += skillPrompt;
 
-        // 5. 构建消息数组
+        // 5. Build messages array
         const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
           { role: 'system' as const, content: systemPrompt },
         ];
 
-        // 加载历史消息（如果有 session）
+        // Load history from DB
         if (session?.id) {
-          const history = getRecentMessages(session.id, 30);
+          const history = getRecentMessages(session.id, 40);
           for (const msg of history) {
             if (msg.role === 'user' || msg.role === 'assistant') {
-              messages.push({ role: msg.role, content: msg.content });
+              let content = msg.content;
+              // For assistant messages, don't include tool_calls in the visible content
+              messages.push({ role: msg.role, content });
             }
           }
         }
 
-        // 添加当前用户消息
+        // Add current user message
         messages.push({ role: 'user', content: message });
 
-        // 保存用户消息
+        // Save user message
         if (session?.id) {
           createMessage({ sessionId: session.id, role: 'user', content: message });
         }
 
-        // 6. Agentic Loop (max 5 iterations)
+        // 6. Agentic Loop
         const llmClient = createLLMClient();
         const MAX_TOOL_ITERATIONS = 5;
         let finalResponse = '';
@@ -342,7 +305,7 @@ export async function POST(req: NextRequest) {
         for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration++) {
           sendSSE(controller, 'status', { message: iteration === 0 ? '思考中...' : '继续处理...' });
 
-          // Buffer 完整 LLM 响应（不向前端流原始内容，避免暴露 JSON）
+          // Buffer full LLM response (don't stream raw to frontend)
           let streamedContent = '';
           for await (const event of llmClient.streamEvents(messages, { temperature: 0.3 })) {
             if (event.type === 'thinking') {
@@ -353,21 +316,21 @@ export async function POST(req: NextRequest) {
             }
           }
 
-          // 解析工具调用
           const parsed = parseToolCalls(streamedContent);
 
           if (!parsed || !parsed.tool_calls?.length) {
-            // 纯文本回复 — 现在才向前端流式展示
-            const text = parsed?.response || streamedContent;
-            // Simulate streaming for smooth display
-            for (let i = 0; i < text.length; i += 8) {
-              sendSSE(controller, 'content', { content: text.slice(i, i + 8) });
+            // No tool calls — stream the response text to frontend
+            const text = parsed?.response || streamedContent.trim();
+            const displayText = text || '收到，有什么可以帮助你的？';
+            // Simulate streaming
+            for (let i = 0; i < displayText.length; i += 6) {
+              sendSSE(controller, 'content', { content: displayText.slice(i, i + 6) });
             }
-            finalResponse = text;
+            finalResponse = displayText;
             break;
           }
 
-          // 有工具调用 — 执行它们
+          // Execute tool calls
           const toolResults: Array<{ name: string; success: boolean; summary: string }> = [];
 
           for (const tc of parsed.tool_calls) {
@@ -379,10 +342,7 @@ export async function POST(req: NextRequest) {
                 const genResult = await callGenerateScript(tc.arguments, controller);
                 if (genResult.script) harness.setScript(genResult.script);
                 toolResults.push({ name: 'generate_script', success: true, summary: genResult.summary || '脚本已生成' });
-                sendSSE(controller, 'tool_result', {
-                  toolName: 'generate_script', success: true,
-                  summary: genResult.summary, script: harness.getScript(),
-                });
+                sendSSE(controller, 'tool_result', { toolName: 'generate_script', success: true, summary: genResult.summary, script: harness.getScript() });
               } catch (err: any) {
                 toolResults.push({ name: 'generate_script', success: false, summary: err.message });
                 sendSSE(controller, 'tool_result', { toolName: 'generate_script', success: false, summary: err.message });
@@ -390,38 +350,34 @@ export async function POST(req: NextRequest) {
             } else {
               const result = await executeToolCall(tc.name, tc.arguments, harness);
               toolResults.push({ name: tc.name, success: result.success, summary: result.summary });
-              sendSSE(controller, 'tool_result', {
-                toolName: tc.name, success: result.success, summary: result.summary,
-                script: harness.getScript(),
-              });
+              sendSSE(controller, 'tool_result', { toolName: tc.name, success: result.success, summary: result.summary, script: harness.getScript() });
             }
           }
 
-          // 将工具执行结果注入对话，让 LLM 继续
+          // Inject tool results
           const toolResultContext = toolResults
             .map(tr => `${tr.name}: ${tr.success ? '成功' : '失败'} — ${tr.summary}`)
             .join('\n');
 
           messages.push({
             role: 'user',
-            content: `[工具执行结果——这是系统信息，用户看不到]\n${toolResultContext}\n\n请根据结果更新你的 response 给用户。只返回 response，不需要再调用已成功的工具。`,
+            content: `[系统消息 — 用户看不到这条]\n工具执行结果:\n${toolResultContext}\n\n请根据结果，用自然语言告诉用户你做了什么。只输出 response，不要再调用已成功的工具。`,
           });
 
-          // 更新工作区上下文
+          // Update script context
           messages[0].content = systemPrompt
             .replace('{script_context}', buildScriptContext(harness.getScript()))
             .replace('{memory_context}', memoryCtx);
 
-          // 如果 parsed.response 有内容，流式展示给用户
-          if (parsed.response) {
-            for (let i = 0; i < parsed.response.length; i += 8) {
-              sendSSE(controller, 'content', { content: parsed.response.slice(i, i + 8) });
-            }
+          // Stream response text to user
+          const responseText = parsed.response || '已处理完成。';
+          for (let i = 0; i < responseText.length; i += 6) {
+            sendSSE(controller, 'content', { content: responseText.slice(i, i + 6) });
           }
-          finalResponse = parsed.response;
+          finalResponse = responseText;
         }
 
-        // 7. 保存 assistant 消息
+        // 7. Save assistant message
         if (session?.id) {
           assistantMessageId = createMessage({
             sessionId: session.id,
@@ -431,20 +387,17 @@ export async function POST(req: NextRequest) {
             toolCalls: allToolCalls.length ? JSON.stringify(allToolCalls) : undefined,
           }).id;
 
-          // 更新 session 的 script
           updateSession(session.id, {
             script: JSON.stringify(harness.getScript()),
             title: harness.getScript().title || session.title,
           });
 
-          // 异步触发上下文压缩（不阻塞响应）
+          // Async context compression
           const { compressSessionContext } = await import('@/lib/context-compressor');
-          compressSessionContext(session.id).catch(err =>
-            console.warn('上下文压缩失败:', err)
-          );
+          compressSessionContext(session.id).catch(err => console.warn('压缩失败:', err));
         }
 
-        // 8. 完成
+        // 8. Done
         sendSSE(controller, 'done', {
           messageId: assistantMessageId,
           response: finalResponse,
@@ -471,7 +424,7 @@ export async function POST(req: NextRequest) {
 }
 
 // ============================================================================
-// generate_script 调用内部生成管道
+// generate_script
 // ============================================================================
 
 async function callGenerateScript(
@@ -483,52 +436,45 @@ async function callGenerateScript(
 
   const llmClient = createLLMClient();
 
-  // Step 1: Intent parsing
-  const intentPrompt = PROMPT_CONFIG.generateScript.chainOfThought.intentParsing
-    .replace('{userRequest}', theme);
+  // Step 1: Intent
+  const intentPrompt = PROMPT_CONFIG.generateScript.chainOfThought.intentParsing.replace('{userRequest}', theme);
   const intentResp = await llmClient.invoke([
-    { role: 'system', content: '你是一个专业的视频内容规划专家。请严格按 JSON 格式输出。' },
+    { role: 'system', content: '请严格按 JSON 格式输出。' },
     { role: 'user', content: intentPrompt },
   ]);
   const intentData = parseJSON(intentResp.content) || {};
-  if (controller) sendSSE(controller, 'status', { message: '意图解析完成，正在规划内容...' });
+  if (controller) sendSSE(controller, 'status', { message: '意图解析完成，规划内容...' });
 
-  // Step 2: Content structure
+  // Step 2: Structure
   const structurePrompt = PROMPT_CONFIG.generateScript.chainOfThought.contentStructure
     .replace('{intentData}', JSON.stringify(intentData, null, 2))
     .replace('{userRequest}', theme);
   const structureResp = await llmClient.invoke([
-    { role: 'system', content: '你是一个专业的视频脚本规划专家。请严格按 JSON 格式输出。' },
+    { role: 'system', content: '请严格按 JSON 格式输出。' },
     { role: 'user', content: structurePrompt },
   ]);
   const structureData = parseJSON(structureResp.content) || {};
-  if (controller) sendSSE(controller, 'status', { message: '内容规划完成，正在生成分镜...' });
+  if (controller) sendSSE(controller, 'status', { message: '内容规划完成，生成分镜...' });
 
-  // Step 3: Scene generation
+  // Step 3: Generate scenes
   const sceneCount = args.sceneCount || intentData.sceneCount || structureData.totalScenes || 6;
   let scenes: any[] = [];
 
   if (sceneCount > 15) {
-    // Batch generation for long scripts
     const batchSize = 5;
     for (let i = 0; i < sceneCount; i += batchSize) {
       const end = Math.min(i + batchSize, sceneCount);
       const batchPrompt = PROMPT_CONFIG.generateScript.chainOfThought.batchScene
-        .replace('{startScene}', String(i + 1))
-        .replace('{endScene}', String(end))
-        .replace('{title}', structureData.title || theme)
-        .replace('{type}', intentData.type || '短视频')
-        .replace('{theme}', theme)
-        .replace('{totalDuration}', String(intentData.duration || sceneCount * 8))
+        .replace('{startScene}', String(i + 1)).replace('{endScene}', String(end))
+        .replace('{title}', structureData.title || theme).replace('{type}', intentData.type || '短视频')
+        .replace('{theme}', theme).replace('{totalDuration}', String(intentData.duration || sceneCount * 8))
         .replace('{totalScenes}', String(sceneCount))
         .replace('{outline}', JSON.stringify(structureData.outline || [], null, 2))
-        .replace('{generatedCount}', String(scenes.length))
-        .replace('{generatedScenes}', JSON.stringify(scenes, null, 2))
-        .replace('{aspectRatio}', '9:16')
-        .replace('{colorPalette}', structureData.visualConsistency?.colorPalette || 'warm')
-        .replace('{style}', intentData.style || args.style || structureData.visualConsistency?.style || 'modern');
+        .replace('{generatedCount}', String(scenes.length)).replace('{generatedScenes}', JSON.stringify(scenes, null, 2))
+        .replace('{aspectRatio}', '9:16').replace('{colorPalette}', structureData.visualConsistency?.colorPalette || 'warm')
+        .replace('{style}', args.style || intentData.style || 'modern');
       const batchResp = await llmClient.invoke([
-        { role: 'system', content: '你是一个专业的视频脚本创作专家。请严格按 JSON 格式输出。' },
+        { role: 'system', content: '请严格按 JSON 格式输出。' },
         { role: 'user', content: batchPrompt },
       ]);
       const batchData = parseJSON(batchResp.content);
@@ -537,14 +483,12 @@ async function callGenerateScript(
     }
   } else {
     const basePrompt = PROMPT_CONFIG.generateScript.base
-      .replace('{aspectRatio}', '9:16')
-      .replace('{language}', '中文')
+      .replace('{aspectRatio}', '9:16').replace('{language}', '中文')
       .replace('{avgDuration}', String(Math.round((intentData.duration || sceneCount * 8) / sceneCount)))
-      .replace('{dialogueLang}', '中文')
-      .replace('{aspectRatioLabel}', '9:16竖屏');
-    const scriptPrompt = `${basePrompt}\n\n## 脚本结构\n${JSON.stringify(structureData, null, 2)}\n\n## 生成要求\n生成 ${sceneCount} 个分镜，风格: ${intentData.style || args.style || '温暖明亮'}。`;
+      .replace('{dialogueLang}', '中文').replace('{aspectRatioLabel}', '9:16竖屏');
+    const scriptPrompt = `${basePrompt}\n\n## 脚本结构\n${JSON.stringify(structureData, null, 2)}\n\n## 要求\n生成 ${sceneCount} 个分镜。`;
     const scriptResp = await llmClient.invoke([
-      { role: 'system', content: '你是一个专业的视频脚本创作专家。请严格按 JSON 格式输出。' },
+      { role: 'system', content: '请严格按 JSON 格式输出。' },
       { role: 'user', content: scriptPrompt },
     ]);
     const scriptData = parseJSON(scriptResp.content);
@@ -554,27 +498,17 @@ async function callGenerateScript(
     if (scriptData?.tags) structureData.tags = scriptData.tags;
   }
 
-  // Reindex and assign UUIDs
   scenes = scenes.map((s: any, i: number) => ({
-    ...s,
-    id: i + 1,
-    uuid: s.uuid || generateSceneUuid(),
-    duration: s.duration || 5,
-    visualDescription: s.visualDescription || '',
-    dialogue: s.dialogue || '',
-    promptEn: s.promptEn || '',
-    promptZh: s.promptZh || '',
+    ...s, id: i + 1, uuid: s.uuid || generateSceneUuid(), duration: s.duration || 5,
+    visualDescription: s.visualDescription || '', dialogue: s.dialogue || '',
+    promptEn: s.promptEn || '', promptZh: s.promptZh || '',
   }));
 
   const script: VideoScript = {
     title: structureData.title || args.theme || theme,
-    description: structureData.description || '',
-    tags: structureData.tags || [],
-    theme: theme,
-    type: intentData.type || args.type || '短视频',
-    category: intentData.type || args.type || '短视频',
-    scenes,
-    totalDuration: scenes.reduce((sum: number, s: Scene) => sum + s.duration, 0),
+    description: structureData.description || '', tags: structureData.tags || [],
+    theme, type: intentData.type || args.type || '短视频', category: intentData.type || args.type || '短视频',
+    scenes, totalDuration: scenes.reduce((sum: number, s: Scene) => sum + s.duration, 0),
   };
 
   return { script, summary: `已生成 ${scenes.length} 个分镜的脚本"${script.title}"` };
@@ -582,16 +516,8 @@ async function callGenerateScript(
 
 function parseJSON(content: string): any {
   try {
-    const match = content.match(/```json\s*([\s\S]*?)\s*```/) ||
-                  content.match(/```\s*([\s\S]*?)\s*```/) ||
-                  content.match(/(\{[\s\S]*\})/);
+    const match = content.match(/```json\s*([\s\S]*?)\s*```/) || content.match(/```\s*([\s\S]*?)\s*```/) || content.match(/(\{[\s\S]*\})/);
     if (match) return JSON.parse(match[1] || match[0]);
     return JSON.parse(content);
-  } catch {
-    return null;
-  }
-}
-
-function sendSSE(controller: ReadableStreamDefaultController<Uint8Array>, event: string, data: any) {
-  controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+  } catch { return null; }
 }

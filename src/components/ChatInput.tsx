@@ -3,22 +3,19 @@
 import { useState, useRef, useEffect } from 'react';
 import { convertMentionsToSceneRefs } from './MentionInput';
 import { Button } from '@/components/ui/button';
-import { Send, Loader2 } from 'lucide-react';
+import { Send, Loader2, Square } from 'lucide-react';
 
 interface ChatInputProps {
   onSend: (message: string) => void;
   isStreaming: boolean;
+  onStop?: () => void;
   disabled?: boolean;
   placeholder?: string;
   scenes?: Array<{ id: number; uuid: string; dialogue: string }>;
 }
 
 function AutoGrowTextarea({
-  value,
-  onChange,
-  onSend,
-  placeholder,
-  disabled,
+  value, onChange, onSend, placeholder, disabled,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -33,14 +30,13 @@ function AutoGrowTextarea({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const newHeight = Math.min(el.scrollHeight, maxHeight);
-    el.style.height = `${newHeight}px`;
+    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
   }, [value]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      onSend();
+      if (!disabled) onSend();
     }
   };
 
@@ -51,19 +47,19 @@ function AutoGrowTextarea({
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={handleKeyDown}
       placeholder={placeholder}
-      disabled={disabled}
+      disabled={false} // Always allow typing even while streaming
       rows={1}
-      className="w-full bg-transparent border-0 outline-none resize-none px-4 py-2.5 text-gray-900 dark:text-gray-100 placeholder:text-gray-400 disabled:opacity-50 text-sm md:text-[15px]"
+      className="w-full bg-transparent border-0 outline-none resize-none px-4 py-2.5 text-gray-900 dark:text-gray-100 placeholder:text-gray-400 text-sm md:text-[15px]"
       style={{ minHeight: '40px', maxHeight: `${maxHeight}px`, overflowY: 'auto' }}
     />
   );
 }
 
-export function ChatInput({ onSend, isStreaming, disabled, placeholder, scenes = [] }: ChatInputProps) {
+export function ChatInput({ onSend, isStreaming, onStop, disabled, placeholder, scenes = [] }: ChatInputProps) {
   const [value, setValue] = useState('');
 
   const handleSend = () => {
-    if (!value.trim() || isStreaming || disabled) return;
+    if (!value.trim() || isStreaming) return;
     const converted = convertMentionsToSceneRefs(value, scenes);
     onSend(converted);
     setValue('');
@@ -79,22 +75,34 @@ export function ChatInput({ onSend, isStreaming, disabled, placeholder, scenes =
               onChange={setValue}
               onSend={handleSend}
               placeholder={placeholder || '输入消息... (Enter 发送，Shift+Enter 换行)'}
-              disabled={isStreaming || disabled || false}
+              disabled={false}
             />
           </div>
+
+          {/* Stop button — visible when streaming */}
+          {isStreaming && onStop && (
+            <Button
+              onClick={onStop}
+              size="icon"
+              variant="destructive"
+              className="h-8 w-8 rounded-lg shrink-0 mb-1.5 animate-pulse"
+              title="停止生成"
+            >
+              <Square className="h-3.5 w-3.5" fill="currentColor" />
+            </Button>
+          )}
+
+          {/* Send button — disabled when streaming */}
           <Button
             onClick={handleSend}
             disabled={!value.trim() || isStreaming || disabled}
             size="icon"
-            className="h-9 w-9 rounded-xl shrink-0 mb-1.5 mr-1.5"
+            className="h-8 w-8 rounded-xl shrink-0 mb-1.5 mr-1.5"
           >
-            {isStreaming ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Send className="h-4 w-4" />
-            )}
+            {isStreaming ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
           </Button>
         </div>
+
         {scenes.length > 0 && (
           <p className="text-[10px] md:text-xs text-gray-400 mt-1.5 text-center">
             输入 @分镜N 引用场景 · Enter 发送
